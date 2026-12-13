@@ -1,0 +1,20 @@
+meta {
+  name: Dashboard Summary
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/api/reports/dashboard
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: application/json
+}
+
+assert {
+  res.status: eq 200
+  res.body.ok: eq true
+}

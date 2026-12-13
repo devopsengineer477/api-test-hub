@@ -1,0 +1,29 @@
+meta {
+  name: AI Ask (Grounded)
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/ai/ask
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  Accept: application/json
+}
+
+body:json {
+  {
+    "question": "which service had contract violations?",
+    "top_k": 3,
+    "llm": "none"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.ok: eq true
+}

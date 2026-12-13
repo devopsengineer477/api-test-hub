@@ -1,0 +1,20 @@
+meta {
+  name: List Contracts
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/api/contracts?root_dir=contracts
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: application/json
+}
+
+assert {
+  res.status: eq 200
+  res.body.ok: eq true
+}

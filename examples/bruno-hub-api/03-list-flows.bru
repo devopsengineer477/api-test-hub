@@ -1,0 +1,20 @@
+meta {
+  name: List Flows
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/flows
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: application/json
+}
+
+assert {
+  res.status: eq 200
+  res.body.ok: eq true
+}

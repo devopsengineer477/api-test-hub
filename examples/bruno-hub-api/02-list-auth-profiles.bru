@@ -1,0 +1,20 @@
+meta {
+  name: List Auth Profiles
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/auth/profiles?config_path=config/auth.yaml&env=default
+  body: none
+  auth: none
+}
+
+headers {
+  Accept: application/json
+}
+
+assert {
+  res.status: eq 200
+  res.body.ok: eq true
+}
