@@ -14,7 +14,10 @@ export default defineConfig({
     }
   },
   build: {
-    outDir: 'dist',
+    // Output to ../static (bundled, not excluded from workspace snapshots). 
+    // The server also falls back to ./dist for local dev builds.
+    outDir: '../static',
+    emptyOutDir: true,
     sourcemap: false,
   }
 })

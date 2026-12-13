@@ -30,6 +30,7 @@ DEFAULT_SENSITIVE_FIELD_PATTERNS: List[str] = [
     r"api[_-]?key",
     r"client[_-]?secret",
     r"authorization",
+    r"auth",
     r"cookie",
     r"session",
     r"credential",

@@ -640,7 +640,30 @@ def cmd_report_impact(args: argparse.Namespace) -> int:
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
-    import uvicorn
+    try:
+        import uvicorn  # noqa: F401
+    except ModuleNotFoundError as e:
+        missing = getattr(e, "name", None) or "uvicorn"
+        print(
+            f"UI dependencies are not installed (missing: {missing}).\n"
+            "Install them with:\n"
+            '  pip install -e ".[ui]"\n'
+            "Then re-run: python -m ath ui",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        import fastapi  # noqa: F401
+    except ModuleNotFoundError as e:
+        missing = getattr(e, "name", None) or "fastapi"
+        print(
+            f"UI dependencies are not installed (missing: {missing}).\n"
+            "Install them with:\n"
+            '  pip install -e ".[ui]"\n'
+            "Then re-run: python -m ath ui",
+            file=sys.stderr,
+        )
+        return 2
     os.environ.setdefault("ATH_PROJECT_ROOT", os.getcwd())
     uvicorn.run("ath.ui.server:app", host=args.host, port=args.port, reload=False)
     return 0

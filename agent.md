@@ -152,7 +152,7 @@ High-value next enhancements:
 The UI is a thin management layer over the existing modules (no business logic duplication).
 
 - Backend: `src/ath/ui/server.py` (FastAPI). Exposes REST endpoints that call module APIs directly (`AuthBroker`, `FlowRunner`/loader, `ContractRegistry`/validator/diff/generator, `TestDataFactory`/`PIIMasker`, `AICopilot`, `build_dashboard`/`impacted_flows`). Serves the built SPA from `frontend/dist`.
-- Frontend: `src/ath/ui/frontend/` (Vite + React, single `App.jsx`). Built assets go to `frontend/dist` and are served by FastAPI.
+- Frontend: `src/ath/ui/frontend/` (Vite + React, single `App.jsx`). Prebuilt bundle is shipped in `src/ath/ui/static/` (served by FastAPI). Rebuild with `npm run build` in `frontend/` (outputs to `../static`).
 - Run: `python -m ath ui --host 0.0.0.0 --port 8000` (or `ATH_PROJECT_ROOT=/path uvicorn ath.ui.server:app --host 0.0.0.0 --port 8000`).
 - Config: `ATH_PROJECT_ROOT` sets the workspace root; defaults to cwd.
 - Security: never return raw secrets; token test responses use broker's redacted audit/output shape; AI endpoints use `AIRedactionGate`. Keep CORS restricted appropriately for non-local deployments.

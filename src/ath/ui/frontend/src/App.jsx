@@ -622,7 +622,315 @@ function FlowsPage() {
   )
 }
 
-/* ---------------- Contracts ---------------- */
+/* ---------------- Bruno ---------------- */
+function BrunoPage() {
+  const [collectionPath, setCollectionPath] = useState('')
+  const [collection, setCollection] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [err, setErr] = useState(null)
+  const [msg, setMsg] = useState(null)
+  const [envName, setEnvName] = useState('')
+  const [extraVars, setExtraVars] = useState('{\n  \n}')
+  const [selected, setSelected] = useState({}) // rel_path -> bool
+  const [selectAll, setSelectAll] = useState(true)
+  const [stopOnFail, setStopOnFail] = useState(false)
+  const [timeoutSeconds, setTimeoutSeconds] = useState(30)
+  const [runResult, setRunResult] = useState(null)
+  const [expanded, setExpanded] = useState({})
+
+  const loadCollection = async () => {
+    if (!collectionPath.trim()) { setErr('Enter a Bruno collection folder path.'); return }
+    setLoading(true); setErr(null); setMsg(null); setRunResult(null)
+    try {
+      const r = await api.post('/api/bruno/load', { path: collectionPath.trim() })
+      setCollection(r.collection)
+      const reqs = r.collection?.requests || []
+      const sel = {}
+      reqs.forEach(req => { sel[req.rel_path || req.name] = true })
+      setSelected(sel)
+      setSelectAll(true)
+      // default env
+      const envs = r.collection?.environments || []
+      if (envs.length && !envName) setEnvName(envs[0].name)
+      setMsg(`Loaded collection "${r.collection?.name}" (${reqs.length} request(s)).`)
+    } catch (e) {
+      setCollection(null)
+      setErr(e.message)
+    } finally { setLoading(false) }
+  }
+
+  const toggleOne = (key) => {
+    setSelected(prev => {
+      const next = { ...prev, [key]: !prev[key] }
+      const reqs = collection?.requests || []
+      setSelectAll(reqs.length > 0 && reqs.every(r => next[r.rel_path || r.name]))
+      return next
+    })
+  }
+
+  const toggleAll = () => {
+    const reqs = collection?.requests || []
+    const nextVal = !selectAll
+    const next = {}
+    reqs.forEach(r => { next[r.rel_path || r.name] = nextVal })
+    setSelected(next)
+    setSelectAll(nextVal)
+  }
+
+  const run = async () => {
+    if (!collectionPath.trim()) { setErr('Load a collection first.'); return }
+    setRunning(true); setErr(null); setMsg(null); setRunResult(null); setExpanded({})
+    try {
+      let vars = {}
+      if (extraVars.trim()) {
+        try { vars = JSON.parse(extraVars) } catch (e) { throw new Error('Extra variables must be valid JSON object') }
+      }
+      const reqs = collection?.requests || []
+      const selectedKeys = reqs.filter(r => selected[r.rel_path || r.name]).map(r => r.rel_path || r.name)
+      const payload = {
+        path: collectionPath.trim(),
+        environment: envName || undefined,
+        environment_vars: vars,
+        selected: selectedKeys.length > 0 && selectedKeys.length < reqs.length ? selectedKeys : undefined,
+        stop_on_fail: stopOnFail,
+        timeout_seconds: Number(timeoutSeconds) || 30,
+      }
+      const r = await api.post('/api/bruno/run', payload)
+      setRunResult(r)
+      if (r.ok) {
+        setMsg(`Run completed: ${r.counts?.passed || 0} passed, ${r.counts?.failed || 0} failed, ${r.counts?.error || 0} error(s).`)
+      } else {
+        setErr(r.error || 'Run failed')
+      }
+    } catch (e) {
+      setErr(e.message)
+    } finally { setRunning(false) }
+  }
+
+  const requests = collection?.requests || []
+  const envs = collection?.environments || []
+  const counts = runResult?.counts
+  const resultMap = {}
+  ;(runResult?.results || []).forEach((r, i) => { resultMap[r.rel_path || r.name || String(i)] = r })
+
+  return (
+    <div>
+      <PageHeader
+        title="Bruno Collections"
+        sub="Import a Bruno collection folder, pick an environment, and run all endpoints in one go. Uses Bruno request/auth/env settings (MVP)."
+      />
+      <Alert type="error">{err}</Alert>
+      <Alert type="success">{msg}</Alert>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">Load collection</h2>
+            <p className="panel-sub">Provide a path to a Bruno collection folder (contains bruno.json / .bru files) or a single .bru file.</p>
+          </div>
+        </div>
+        <div className="panel-body">
+          <div className="form-grid">
+            <div className="form-group" style={{ gridColumn: 'span 2' }}>
+              <label>Collection folder path</label>
+              <input type="text" value={collectionPath} onChange={e => setCollectionPath(e.target.value)} placeholder="C:\path\to\bruno-collection  or  /path/to/collection" />
+            </div>
+            <div className="form-group">
+              <label>&nbsp;</label>
+              <button className="btn btn-primary" onClick={loadCollection} disabled={loading}>{loading ? 'Loading...' : 'Load collection'}</button>
+            </div>
+          </div>
+          <div className="small muted mt-8">MVP note: scripts/tests in Bruno are detected but not executed. Simple <code>assert</code> blocks are evaluated. Auth comes from Bruno request/collection auth settings.</div>
+        </div>
+      </div>
+
+      {collection && (
+        <div className="split">
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <h2 className="panel-title">Collection: {collection.name}</h2>
+                <p className="panel-sub">{collection.path}</p>
+              </div>
+              <div className="flex">
+                <Badge kind="gray">{requests.length} request(s)</Badge>
+                <Badge kind="gray">{envs.length} env(s)</Badge>
+              </div>
+            </div>
+            <div className="panel-body">
+              <div className="form-grid mb-16">
+                <div className="form-group">
+                  <label>Environment</label>
+                  <select value={envName} onChange={e => setEnvName(e.target.value)}>
+                    <option value="">(no environment)</option>
+                    {envs.map((e, i) => <option key={i} value={e.name}>{e.name}</option>)}
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label>Timeout (seconds)</label>
+                  <input type="number" min="1" max="300" value={timeoutSeconds} onChange={e => setTimeoutSeconds(e.target.value)} />
+                </div>
+                <div className="form-group full">
+                  <label>Extra variables (JSON, optional override)</label>
+                  <textarea style={{ minHeight: 90 }} value={extraVars} onChange={e => setExtraVars(e.target.value)} spellCheck={false} />
+                </div>
+              </div>
+
+              <div className="flex mb-16" style={{ justifyContent: 'space-between' }}>
+                <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <input type="checkbox" checked={stopOnFail} onChange={e => setStopOnFail(e.target.checked)} />
+                  Stop on first failure/error
+                </label>
+                <div className="flex">
+                  <button className="btn" onClick={toggleAll}>{selectAll ? 'Deselect all' : 'Select all'}</button>
+                  <button className="btn btn-primary" onClick={run} disabled={running || requests.length === 0}>{running ? 'Running...' : 'Run selected'}</button>
+                </div>
+              </div>
+
+              {(collection.warnings || []).length > 0 && (
+                <Alert type="warn">{(collection.warnings || []).slice(0, 5).join(' | ')}</Alert>
+              )}
+
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th style={{ width: 36 }}><input type="checkbox" checked={selectAll} onChange={toggleAll} /></th>
+                      <th>#</th>
+                      <th>Name</th>
+                      <th>Method</th>
+                      <th>URL</th>
+                      <th>Auth</th>
+                      <th>Flags</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {requests.length === 0 && <tr><td colSpan="7"><Empty>No HTTP requests found in this collection.</Empty></td></tr>}
+                    {requests.map((r, i) => {
+                      const key = r.rel_path || r.name
+                      return (
+                        <tr key={i}>
+                          <td><input type="checkbox" checked={!!selected[key]} onChange={() => toggleOne(key)} /></td>
+                          <td className="small muted">{r.seq ?? (i + 1)}</td>
+                          <td><strong>{r.name}</strong><div className="small muted">{r.rel_path}</div></td>
+                          <td><Badge kind="blue">{r.method || '-'}</Badge></td>
+                          <td className="small mono">{short(r.url, 60)}</td>
+                          <td className="small">{r.auth_mode || 'inherit'}</td>
+                          <td className="small">
+                            {r.has_assertions && <Badge kind="green">assert</Badge>} {r.has_tests && <Badge kind="amber">tests</Badge>} {r.has_scripts && <Badge kind="amber">script</Badge>}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <h2 className="panel-title">Run results</h2>
+                <p className="panel-sub">{runResult ? `Completed in ${Math.round(runResult.duration_ms || 0)} ms` : 'Run the collection to see results.'}</p>
+              </div>
+              {counts && (
+                <div className="flex">
+                  <Badge kind="gray">total {counts.total}</Badge>
+                  <Badge kind="green">pass {counts.passed}</Badge>
+                  <Badge kind="red">fail {counts.failed}</Badge>
+                  <Badge kind="amber">err {counts.error}</Badge>
+                </div>
+              )}
+            </div>
+            <div className="panel-body">
+              {!runResult && <Empty>No run yet.</Empty>}
+              {runResult && !runResult.ok && <Alert type="error">{runResult.error || 'Run failed'}</Alert>}
+              {runResult && runResult.ok && (
+                <>
+                  <div className="stat-row">
+                    <div className="stat-pill"><strong>Passed</strong> {counts?.passed || 0}</div>
+                    <div className="stat-pill"><strong>Failed</strong> {counts?.failed || 0}</div>
+                    <div className="stat-pill"><strong>Errors</strong> {counts?.error || 0}</div>
+                    <div className="stat-pill"><strong>Skipped</strong> {counts?.skipped || 0}</div>
+                    <div className="stat-pill"><strong>Duration</strong> {Math.round(runResult.duration_ms || 0)} ms</div>
+                  </div>
+                  {runResult.report_path && <div className="small muted mb-16">Saved report: <code>{runResult.report_path}</code></div>}
+                  <div className="table-wrap">
+                    <table>
+                      <thead><tr><th>Name</th><th>Method</th><th>Status</th><th>HTTP</th><th>Duration</th><th>Notes</th></tr></thead>
+                      <tbody>
+                        {(runResult.results || []).map((r, i) => {
+                          const key = r.rel_path || r.name || String(i)
+                          const isOpen = !!expanded[key]
+                          return (
+                            <React.Fragment key={i}>
+                              <tr onClick={() => setExpanded(p => ({ ...p, [key]: !p[key] }))} style={{ cursor: 'pointer' }}>
+                                <td><strong>{r.name}</strong><div className="small muted">{r.rel_path || ''}</div></td>
+                                <td><Badge kind="blue">{r.method || '-'}</Badge></td>
+                                <td><StatusBadge status={r.status} /></td>
+                                <td>{r.http_status ?? '-'}</td>
+                                <td>{r.duration_ms != null ? `${Math.round(r.duration_ms)} ms` : '-'}</td>
+                                <td className="small">{r.error ? <span style={{color:'var(--red)'}}>{short(r.error, 120)}</span> : (r.notes && r.notes.length ? short(r.notes.join(' '), 100) : '-')}</td>
+                              </tr>
+                              {isOpen && (
+                                <tr>
+                                  <td colSpan="6" style={{ background: '#fafbfc' }}>
+                                    <div style={{ padding: '8px 4px' }}>
+                                      {r.error && <Alert type="error">{r.error}</Alert>}
+                                      {(r.assertions || []).length > 0 && (
+                                        <div className="mb-16">
+                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Assertions</div>
+                                          <div className="table-wrap">
+                                            <table>
+                                              <thead><tr><th>Expression</th><th>Operator</th><th>Actual</th><th>Result</th></tr></thead>
+                                              <tbody>
+                                                {r.assertions.map((a, j) => (
+                                                  <tr key={j}>
+                                                    <td className="mono small">{a.expression}</td>
+                                                    <td className="small">{a.operator}</td>
+                                                    <td className="small mono">{typeof a.actual === 'object' ? JSON.stringify(a.actual) : String(a.actual ?? '')}</td>
+                                                    <td>{a.passed ? <Badge kind="green">pass</Badge> : <Badge kind="red">fail</Badge>} {!a.passed && <span className="small" style={{color:'var(--red)'}}> {a.message}</span>}</td>
+                                                  </tr>
+                                                ))}
+                                              </tbody>
+                                            </table>
+                                          </div>
+                                        </div>
+                                      )}
+                                      <div className="grid-2">
+                                        <div>
+                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Request (redacted)</div>
+                                          <JsonBlock value={r.request || {}} maxHeight={220} />
+                                        </div>
+                                        <div>
+                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Response (redacted)</div>
+                                          <JsonBlock value={r.response || {}} maxHeight={220} />
+                                        </div>
+                                      </div>
+                                      {(r.notes || []).length > 0 && <div className="small muted mt-8">Notes: {r.notes.join(' ')}</div>}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+
 function ContractsPage() {
   const [specs, setSpecs] = useState([])
   const [loading, setLoading] = useState(true)
@@ -1579,6 +1887,7 @@ const NAV = [
   { id: 'dashboard', label: 'Dashboard', icon: '▣', section: 'Overview' },
   { id: 'auth', label: 'Auth Profiles', icon: '🔐', section: 'Testing' },
   { id: 'flows', label: 'Flows', icon: '⟶', section: 'Testing' },
+  { id: 'bruno', label: 'Bruno', icon: '◈', section: 'Testing' },
   { id: 'contracts', label: 'Contracts', icon: '⎘', section: 'Testing' },
   { id: 'data', label: 'Test Data', icon: '◌', section: 'Testing' },
   { id: 'ai', label: 'AI Copilot', icon: '✦', section: 'Intelligence' },
@@ -1595,6 +1904,7 @@ export default function App() {
       case 'dashboard': return <DashboardPage />
       case 'auth': return <AuthPage />
       case 'flows': return <FlowsPage />
+      case 'bruno': return <BrunoPage />
       case 'contracts': return <ContractsPage />
       case 'data': return <DataPage />
       case 'ai': return <AIPage />

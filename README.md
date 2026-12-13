@@ -109,13 +109,17 @@ api-test-hub/
       impact.py            # changed service/spec -> impacted flows
     ui/                    # Web UI (manage the whole app from frontend)
       server.py            # FastAPI REST API over modules + serves SPA
-      frontend/            # Vite/React UI (build -> frontend/dist)
+      static/              # Prebuilt frontend bundle (served by backend)
+      frontend/            # Vite/React UI source (npm run build -> ../static)
+    bruno/                 # Bruno collection import + run-all runner (MVP)
   examples/
   tests/
   reports/                 # captured run artifacts (redacted)
 ```
 
 ## Web UI (manage the app from frontend)
+
+> **End-user guide:** open `docs/user-journey.html` in a browser for an interactive step-by-step walkthrough (setup → auth → flows → contracts → data → AI → dashboard).
 
 The UI wraps Modules 1-6 behind a local FastAPI backend and a React frontend, so a user can manage the platform without the CLI.
 
@@ -129,6 +133,7 @@ From the UI you can:
 - **Dashboard** — see pass/fail/flake/MTTR/contract-violation metrics and recent runs.
 - **Auth Profiles** — view/edit `config/auth.yaml`, inspect adapters, check secret/env presence per profile (no values revealed), test token acquisition (secrets redacted).
 - **Flows** — create/edit/validate YAML flows and run them against an environment (live run result shown).
+- **Bruno** — import a Bruno collection folder, pick an environment, and run all (or selected) endpoints in one go with results (MVP).
 - **Contracts** — browse specs, validate specs, diff two versions (breaking vs non-breaking), generate starter flow skeletons.
 - **Test Data** — generate seeded/schema-aware records, build cross-component entity graphs, mask/anonymize PII.
 - **AI Copilot** — failure triage, coverage-gap analysis, diff-driven test drafts, grounded Q&A over local artifacts (deterministic by default; optional LLM via Settings).
@@ -139,7 +144,7 @@ From the UI you can:
 Notes:
 - The backend reads/writes workspace files under the project root (`ATH_PROJECT_ROOT` env or cwd). It binds `0.0.0.0` by default (suitable for local/container/preview use).
 - Secrets are resolved server-side and never returned in clear text; audit/token test output is redacted.
-- The frontend source is in `src/ath/ui/frontend/`; the built SPA is served from `src/ath/ui/frontend/dist/` (already built).
+- The frontend source is in `src/ath/ui/frontend/`. The prebuilt SPA is bundled at `src/ath/ui/static/` (served by the backend). To rebuild after UI changes: `cd src/ath/ui/frontend && npm install && npm run build` (outputs to `../static`).
 
 ## Design principles
 

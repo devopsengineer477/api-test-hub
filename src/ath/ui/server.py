@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -27,6 +28,8 @@ from ath.data.factory import TestDataFactory
 from ath.data.masking import PIIMasker
 from ath.ai.copilot import AICopilot
 from ath.ai.providers import NullProvider, MockProvider, provider_from_settings, describe_llm_settings, OpenAICompatibleProvider
+from ath.bruno.parser import load_collection as load_bruno_collection
+from ath.bruno.runner import BrunoRunner
 from ath.reporting.aggregator import ReportAggregator
 from ath.reporting.impact import ImpactAnalyzer
 from ath.http.redactor import Redactor
@@ -215,6 +218,19 @@ class AIAskRequest(BaseModel):
 class AIDraftFromDiffRequest(BaseModel):
     old_spec_path: str
     new_spec_path: str
+
+
+class BrunoLoadRequest(BaseModel):
+    path: str
+
+
+class BrunoRunRequest(BaseModel):
+    path: str
+    environment: Optional[str] = None
+    environment_vars: Dict[str, Any] = Field(default_factory=dict)
+    selected: Optional[List[str]] = None
+    stop_on_fail: bool = False
+    timeout_seconds: float = 30.0
 
 
 # ---------- basic ----------
@@ -808,30 +824,198 @@ def get_impact(service: Optional[str] = None, contract: Optional[str] = None):
     return {"ok": True, "result": analyzer.build_service_flow_map()}
 
 
+# ---------- Bruno collections (MVP) ----------
+
+def _resolve_user_path(raw: str) -> Path:
+    # Resolve a user-supplied path. Allows absolute paths (local tool) and project-relative paths.
+    if not raw or not str(raw).strip():
+        raise HTTPException(status_code=400, detail="Path is required")
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = (_project_root() / p).resolve()
+    else:
+        p = p.resolve()
+    return p
+
+
+def _redact_collection_for_ui(collection: Dict[str, Any]) -> Dict[str, Any]:
+    # Remove bulky/sensitive-ish internals before sending to UI.
+    out = dict(collection)
+    redactor = Redactor()
+    defaults = dict(out.get("collection_defaults") or {})
+    defaults.pop("scripts", None)
+    defaults.pop("tests", None)
+    # redact auth in defaults
+    dauth = dict(defaults.get("auth") or {})
+    for k in list(dauth.keys()):
+        if k.lower() in ("token", "password", "value", "secret", "apikey", "api_key", "client_secret", "access_token", "refresh_token") or redactor._is_sensitive_name(k):
+            dauth[k] = "***"
+    if dauth:
+        defaults["auth"] = dauth
+    if defaults.get("headers"):
+        defaults["headers"] = redactor.redact_headers(dict(defaults.get("headers") or {}))
+    out["collection_defaults"] = defaults
+
+    clean_reqs = []
+    for r in (out.get("requests") or []):
+        rr = dict(r)
+        rr.pop("scripts", None)
+        rr.pop("tests", None)
+        auth = dict(rr.get("auth") or {})
+        for k in list(auth.keys()):
+            if k.lower() in ("token", "password", "value", "secret", "apikey", "api_key", "client_secret", "access_token", "refresh_token"):
+                auth[k] = "***"
+        rr["auth"] = auth
+        clean_reqs.append(rr)
+    out["requests"] = clean_reqs
+
+    # Redact env variable values that look sensitive (names only are safe to show)
+    redactor = Redactor()
+    clean_envs = []
+    for env in (out.get("environments") or []):
+        e = dict(env)
+        vars_in = dict(e.get("variables") or {})
+        safe_vars = {}
+        for k, v in vars_in.items():
+            if redactor._is_sensitive_name(k):
+                safe_vars[k] = "***"
+            else:
+                safe_vars[k] = v
+        e["variables"] = safe_vars
+        clean_envs.append(e)
+    out["environments"] = clean_envs
+    return out
+
+
+@app.post("/api/bruno/load")
+def bruno_load(req: BrunoLoadRequest):
+    p = _resolve_user_path(req.path)
+    if not p.exists():
+        raise HTTPException(status_code=404, detail=f"Path not found: {p}")
+    try:
+        collection = load_bruno_collection(p)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to load Bruno collection: {e}")
+    return {"ok": True, "collection": _redact_collection_for_ui(collection)}
+
+
+@app.post("/api/bruno/run")
+def bruno_run(req: BrunoRunRequest):
+    p = _resolve_user_path(req.path)
+    if not p.exists():
+        raise HTTPException(status_code=404, detail=f"Path not found: {p}")
+    runner = BrunoRunner(redactor=Redactor(), timeout_seconds=req.timeout_seconds)
+    try:
+        report = runner.run_collection(
+            p,
+            environment=req.environment,
+            environment_vars=req.environment_vars or None,
+            selected=req.selected or None,
+            stop_on_fail=req.stop_on_fail,
+            timeout_seconds=req.timeout_seconds,
+        )
+    except Exception as e:
+        return {"ok": False, "error": str(e), "type": e.__class__.__name__, "traceback": traceback.format_exc(limit=5)}
+
+    # Redact environment variable values in report (best-effort safety)
+    try:
+        redactor = Redactor()
+        env_info = (report.get("environment") or {}).get("info") or {}
+        secret_values = []
+        if isinstance(env_info, dict) and isinstance(env_info.get("variables"), dict):
+            for k, v in env_info["variables"].items():
+                if redactor._is_sensitive_name(k) and isinstance(v, str) and len(v) >= 4:
+                    secret_values.append(v)
+            env_info["variables"] = {k: ("***" if redactor._is_sensitive_name(k) else v) for k, v in env_info["variables"].items()}
+        if isinstance(report.get("variables"), dict):
+            for k, v in report["variables"].items():
+                if redactor._is_sensitive_name(k) and isinstance(v, str) and len(v) >= 4:
+                    secret_values.append(v)
+            report["variables"] = {k: ("***" if redactor._is_sensitive_name(k) else v) for k, v in report["variables"].items()}
+
+        # also mask known secret values in the whole report (best-effort)
+        if secret_values:
+            def _mask_known(obj):
+                if isinstance(obj, str):
+                    out = obj
+                    for sv in secret_values:
+                        if sv and sv in out:
+                            out = out.replace(sv, "***REDACTED***")
+                    return out
+                if isinstance(obj, list):
+                    return [_mask_known(x) for x in obj]
+                if isinstance(obj, dict):
+                    return {k: _mask_known(v) for k, v in obj.items()}
+                return obj
+            report["results"] = _mask_known(report.get("results"))
+    except Exception:
+        pass
+
+    # Save report to reports/bruno/
+    root = _project_root()
+    reports_dir = root / "reports" / "bruno"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    ts = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in (report.get("collection", {}).get("name") or "collection"))[:60]
+    report_path = reports_dir / f"{ts}_{safe_name}.json"
+    try:
+        report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        report["report_path"] = str(report_path.relative_to(root)).replace("\\", "/")
+    except Exception:
+        report["report_path"] = None
+    return report
+
+
 # ---------- static frontend (SPA) ----------
 
-FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
+# Prefer the bundled static build (shipped in repo/snapshot) over the local vite dist.
+_FRONTEND_CANDIDATES = [
+    Path(__file__).resolve().parent / "static",          # bundled (not excluded from snapshots)
+    Path(__file__).resolve().parent / "frontend" / "dist", # local vite build output
+]
+
+
+def _frontend_dist() -> Path:
+    for p in _FRONTEND_CANDIDATES:
+        if (p / "index.html").is_file():
+            return p
+    # default to bundled location (so the error message points somewhere stable)
+    return _FRONTEND_CANDIDATES[0]
 
 
 @app.get("/")
 def serve_root():
-    index = FRONTEND_DIST / "index.html"
+    dist = _frontend_dist()
+    index = dist / "index.html"
     if index.is_file():
         return FileResponse(str(index))
     return HTMLResponse(
-        """<html><body style='font-family:system-ui;padding:40px;max-width:800px;margin:0 auto'>
+        """<html><body style='font-family:system-ui;padding:40px;max-width:860px;margin:0 auto;line-height:1.5'>
         <h1>API Test Intelligence Hub</h1>
-        <p>Frontend is not built yet. Run the API at <code>/api/health</code> or build the frontend.</p>
-        <p><a href='/api/health'>Health check</a></p>
+        <p>The API is running, but the frontend UI build was not found.</p>
+        <p><a href='/api/health'>Health check (API is up)</a></p>
+        <h3>Fix</h3>
+        <ol>
+          <li>If you have the prebuilt UI folder <code>src/ath/ui/static/</code> (index.html + assets), make sure it was copied with the project.</li>
+          <li>Or build the frontend (requires Node.js/npm):<br>
+            <pre style='background:#f6f6f6;padding:12px;border-radius:8px'>cd src/ath/ui/frontend
+npm install
+npm run build</pre>
+            This outputs to <code>src/ath/ui/static/</code>.</li>
+        </ol>
+        <p>Then refresh this page.</p>
         </body></html>"""
     )
 
 
 def _mount_frontend():
-    if FRONTEND_DIST.is_dir():
-        assets = FRONTEND_DIST / "assets"
+    dist = _frontend_dist()
+    if dist.is_dir():
+        assets = dist / "assets"
         if assets.is_dir():
-            app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+            # avoid double-mount on reloads
+            if not any(getattr(r, "name", None) == "assets" for r in app.routes):
+                app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
 
 
 _mount_frontend()
@@ -842,12 +1026,13 @@ def spa_fallback(full_path: str):
     # Don't intercept API routes
     if full_path.startswith("api/") or full_path == "api":
         raise HTTPException(status_code=404, detail="Not found")
+    dist = _frontend_dist()
     # Serve actual file if it exists in dist
-    candidate = (FRONTEND_DIST / full_path).resolve()
-    if str(candidate).startswith(str(FRONTEND_DIST.resolve())) and candidate.is_file():
+    candidate = (dist / full_path).resolve()
+    if str(candidate).startswith(str(dist.resolve())) and candidate.is_file():
         return FileResponse(str(candidate))
     # SPA fallback
-    index = FRONTEND_DIST / "index.html"
+    index = dist / "index.html"
     if index.is_file():
         return FileResponse(str(index))
     raise HTTPException(status_code=404, detail="Not found")
