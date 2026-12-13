@@ -231,6 +231,11 @@ class BrunoRunRequest(BaseModel):
     selected: Optional[List[str]] = None
     stop_on_fail: bool = False
     timeout_seconds: float = 30.0
+    # Optional Auth Broker mapping (MVP): override Bruno auth with hub auth profile(s)
+    auth_profile: Optional[str] = None              # default profile for all requests
+    auth_profile_env: str = "default"               # env for broker profile resolution
+    auth_broker_config: str = "config/auth.yaml"   # broker config path
+    request_auth_profiles: Dict[str, str] = Field(default_factory=dict)  # rel_path/name -> profile
 
 
 # ---------- basic ----------
@@ -905,6 +910,15 @@ def bruno_run(req: BrunoRunRequest):
     if not p.exists():
         raise HTTPException(status_code=404, detail=f"Path not found: {p}")
     runner = BrunoRunner(redactor=Redactor(), timeout_seconds=req.timeout_seconds)
+
+    # Optional Auth Broker (only when mapping is requested)
+    broker = None
+    if req.auth_profile or req.request_auth_profiles:
+        try:
+            broker = AuthBroker.from_config(str(_safe_path(_project_root(), req.auth_broker_config)))
+        except Exception as e:
+            return {"ok": False, "error": f"Failed to load Auth Broker config: {e}", "type": e.__class__.__name__}
+
     try:
         report = runner.run_collection(
             p,
@@ -913,6 +927,10 @@ def bruno_run(req: BrunoRunRequest):
             selected=req.selected or None,
             stop_on_fail=req.stop_on_fail,
             timeout_seconds=req.timeout_seconds,
+            auth_broker=broker,
+            auth_profile_default=req.auth_profile,
+            auth_profile_env=req.auth_profile_env or "default",
+            request_auth_profiles=req.request_auth_profiles or None,
         )
     except Exception as e:
         return {"ok": False, "error": str(e), "type": e.__class__.__name__, "traceback": traceback.format_exc(limit=5)}

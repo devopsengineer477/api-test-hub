@@ -624,7 +624,7 @@ function FlowsPage() {
 
 /* ---------------- Bruno ---------------- */
 function BrunoPage() {
-  const [collectionPath, setCollectionPath] = useState('')
+  const [collectionPath, setCollectionPath] = useState('examples/bruno-hub-api')
   const [collection, setCollection] = useState(null)
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
@@ -638,6 +638,20 @@ function BrunoPage() {
   const [timeoutSeconds, setTimeoutSeconds] = useState(30)
   const [runResult, setRunResult] = useState(null)
   const [expanded, setExpanded] = useState({})
+  // Auth Broker mapping (optional)
+  const [authProfiles, setAuthProfiles] = useState([])
+  const [authProfileDefault, setAuthProfileDefault] = useState('') // '' = use Bruno auth
+  const [authProfileEnv, setAuthProfileEnv] = useState('default')
+  const [requestAuthProfiles, setRequestAuthProfiles] = useState({}) // key -> profile
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await api.get('/api/auth/profiles?config_path=config/auth.yaml&env=default')
+        setAuthProfiles(r.profiles || [])
+      } catch (e) { /* ignore */ }
+    })()
+  }, [])
 
   const loadCollection = async () => {
     if (!collectionPath.trim()) { setErr('Enter a Bruno collection folder path.'); return }
@@ -695,6 +709,10 @@ function BrunoPage() {
         selected: selectedKeys.length > 0 && selectedKeys.length < reqs.length ? selectedKeys : undefined,
         stop_on_fail: stopOnFail,
         timeout_seconds: Number(timeoutSeconds) || 30,
+        auth_profile: authProfileDefault || undefined,
+        auth_profile_env: authProfileEnv || 'default',
+        auth_broker_config: 'config/auth.yaml',
+        request_auth_profiles: Object.fromEntries(Object.entries(requestAuthProfiles).filter(([_, v]) => !!v)),
       }
       const r = await api.post('/api/bruno/run', payload)
       setRunResult(r)
@@ -771,6 +789,18 @@ function BrunoPage() {
                   <label>Timeout (seconds)</label>
                   <input type="number" min="1" max="300" value={timeoutSeconds} onChange={e => setTimeoutSeconds(e.target.value)} />
                 </div>
+                <div className="form-group">
+                  <label>Auth Broker profile override (optional)</label>
+                  <select value={authProfileDefault} onChange={e => setAuthProfileDefault(e.target.value)}>
+                    <option value="">Use Bruno auth (default)</option>
+                    {authProfiles.map((p, i) => <option key={i} value={p.profile}>{p.profile} ({p.type})</option>)}
+                  </select>
+                  <div className="small muted mt-8">Maps all requests to a hub Auth Broker profile (for complex token-exchange cases). Per-request override below takes precedence.</div>
+                </div>
+                <div className="form-group">
+                  <label>Auth profile env</label>
+                  <input type="text" value={authProfileEnv} onChange={e => setAuthProfileEnv(e.target.value)} placeholder="default" />
+                </div>
                 <div className="form-group full">
                   <label>Extra variables (JSON, optional override)</label>
                   <textarea style={{ minHeight: 90 }} value={extraVars} onChange={e => setExtraVars(e.target.value)} spellCheck={false} />
@@ -801,14 +831,16 @@ function BrunoPage() {
                       <th>Name</th>
                       <th>Method</th>
                       <th>URL</th>
-                      <th>Auth</th>
+                      <th>Bruno auth</th>
+                      <th>Auth Broker profile</th>
                       <th>Flags</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {requests.length === 0 && <tr><td colSpan="7"><Empty>No HTTP requests found in this collection.</Empty></td></tr>}
+                    {requests.length === 0 && <tr><td colSpan="8"><Empty>No HTTP requests found in this collection.</Empty></td></tr>}
                     {requests.map((r, i) => {
                       const key = r.rel_path || r.name
+                      const mapped = requestAuthProfiles[key] || ''
                       return (
                         <tr key={i}>
                           <td><input type="checkbox" checked={!!selected[key]} onChange={() => toggleOne(key)} /></td>
@@ -817,6 +849,16 @@ function BrunoPage() {
                           <td><Badge kind="blue">{r.method || '-'}</Badge></td>
                           <td className="small mono">{short(r.url, 60)}</td>
                           <td className="small">{r.auth_mode || 'inherit'}</td>
+                          <td>
+                            <select
+                              value={mapped}
+                              onChange={e => setRequestAuthProfiles(prev => ({ ...prev, [key]: e.target.value }))}
+                              style={{ minWidth: 170, fontSize: 12, padding: '6px 8px' }}
+                            >
+                              <option value="">{authProfileDefault ? `(default: ${authProfileDefault})` : '(Bruno auth)'}</option>
+                              {authProfiles.map((p, j) => <option key={j} value={p.profile}>{p.profile}</option>)}
+                            </select>
+                          </td>
                           <td className="small">
                             {r.has_assertions && <Badge kind="green">assert</Badge>} {r.has_tests && <Badge kind="amber">tests</Badge>} {r.has_scripts && <Badge kind="amber">script</Badge>}
                           </td>
@@ -876,9 +918,10 @@ function BrunoPage() {
                               </tr>
                               {isOpen && (
                                 <tr>
-                                  <td colSpan="6" style={{ background: '#fafbfc' }}>
+                                  <td colSpan="8" style={{ background: '#fafbfc' }}>
                                     <div style={{ padding: '8px 4px' }}>
                                       {r.error && <Alert type="error">{r.error}</Alert>}
+                                      <div className="small mb-8"><strong>Auth source:</strong> {r.auth_source || 'bruno'}{r.auth_profile ? ` (profile: ${r.auth_profile})` : ''}</div>
                                       {(r.assertions || []).length > 0 && (
                                         <div className="mb-16">
                                           <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Assertions</div>

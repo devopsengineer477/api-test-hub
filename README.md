@@ -20,6 +20,7 @@ Built for the realities of product-based teams:
 | 4 | **AI Test Copilot** (`ath.ai`) | ✅ Built (v0.1) | Grounded failure triage, coverage-gap suggestions, diff-driven test drafting, artifact Q&A (redaction-gated, review-gated) |
 | 5 | **Test Data Factory** (`ath.data`) | ✅ Built (v0.1) | Seeded deterministic data, cross-component entity graph, schema-aware generation, PII masking/anonymization, seed/teardown |
 | 6 | **Quality Dashboard** (`ath.reporting`) | ✅ Built (v0.1) | Pass/fail/flake/MTTR metrics, contract-violation trends, PR impact view, exportable HTML/JSON/MD dashboard |
+| + | **Bruno Collection Runner** (`ath.bruno`) | ✅ Built (MVP) | Import/run Bruno collections in one go (env vars, Bruno auth, assertions) with optional Auth Broker profile mapping for complex token-exchange cases |
 
 ## Quick start
 
@@ -52,6 +53,9 @@ python examples/demo_data_factory.py
 
 # Module 6: generate quality dashboard from captured flow reports
 python -m ath report dashboard --reports reports/flows --flows flows --contracts contracts --out reports/dashboard.html --changed-service orders
+
+# Bruno (MVP): run a Bruno collection from the UI (Bruno page) or use the demo collection
+# UI path: examples/bruno-hub-api  (env: local)
 
 # Run tests
 pytest -q
@@ -112,6 +116,8 @@ api-test-hub/
       static/              # Prebuilt frontend bundle (served by backend)
       frontend/            # Vite/React UI source (npm run build -> ../static)
     bruno/                 # Bruno collection import + run-all runner (MVP)
+      parser.py            # .bru parser + collection/environment loader
+      runner.py            # execute requests, assertions, redacted reports, optional Auth Broker mapping
   examples/
   tests/
   reports/                 # captured run artifacts (redacted)
@@ -133,7 +139,7 @@ From the UI you can:
 - **Dashboard** — see pass/fail/flake/MTTR/contract-violation metrics and recent runs.
 - **Auth Profiles** — view/edit `config/auth.yaml`, inspect adapters, check secret/env presence per profile (no values revealed), test token acquisition (secrets redacted).
 - **Flows** — create/edit/validate YAML flows and run them against an environment (live run result shown).
-- **Bruno** — import a Bruno collection folder, pick an environment, and run all (or selected) endpoints in one go with results (MVP).
+- **Bruno** — import a Bruno collection folder, pick an environment, and run all (or selected) endpoints in one go with results (MVP). Supports optional Auth Broker profile mapping per run/request (for complex token-exchange cases) while keeping Bruno auth as default. Demo collection included: `examples/bruno-hub-api/`.
 - **Contracts** — browse specs, validate specs, diff two versions (breaking vs non-breaking), generate starter flow skeletons.
 - **Test Data** — generate seeded/schema-aware records, build cross-component entity graphs, mask/anonymize PII.
 - **AI Copilot** — failure triage, coverage-gap analysis, diff-driven test drafts, grounded Q&A over local artifacts (deterministic by default; optional LLM via Settings).
@@ -324,6 +330,17 @@ python -m ath report impact --contract contracts/orders/openapi.yaml
 ```
 
 **Metrics:** pass/fail/pass rate, per-flow health, flake detection (pass+fail alternation), MTTR proxy (failure -> next pass), contract-violation counts by service, recent failures with correlation IDs, and service->flow impact map.
+
+## Bruno Collection Runner (MVP)
+
+Run an existing Bruno collection from the UI and see per-endpoint results in one go.
+
+- **Import:** point to a Bruno collection folder (`bruno.json`, `.bru` requests, `environments/*.bru`) or a single `.bru` file.
+- **Run:** select environment, override variables, pick requests, run all/selected (sequential) with stop-on-fail option.
+- **Auth:** uses Bruno auth by default (`inherit`/`bearer`/`basic`/`apikey`). Optional mapping to an existing **Auth Broker profile** (run-level default and/or per-request override) for complex token-exchange cases.
+- **Results:** pass/fail/error, HTTP status, duration, simple `assert` evaluation, redacted request/response preview, saved JSON report under `reports/bruno/`.
+- **MVP limits:** Bruno JS `script`/`tests` are detected but not executed; full OAuth2/AWS/Digest flows and advanced multipart/script-chaining are not yet supported.
+- **Demo:** `examples/bruno-hub-api/` (safe read-only collection targeting the hub's own API).
 
 ## Security notes
 - Secrets are resolved at runtime from environment variables or a secret backend. Config files hold references only.

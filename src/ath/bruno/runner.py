@@ -315,6 +315,11 @@ class BrunoRunner:
         selected: Optional[List[str]] = None,  # rel_paths
         stop_on_fail: bool = False,
         timeout_seconds: Optional[float] = None,
+        # Optional Auth Broker mapping (overrides Bruno auth when provided)
+        auth_broker: Any = None,
+        auth_profile_default: Optional[str] = None,
+        auth_profile_env: str = "default",
+        request_auth_profiles: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         started = time.time()
         collection = load_collection(collection_path)
@@ -373,8 +378,13 @@ class BrunoRunner:
         counts = {"total": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0}
         timeout = timeout_seconds or self.timeout_seconds
 
+        request_auth_profiles = request_auth_profiles or {}
         for idx, req in enumerate(requests):
             counts["total"] += 1
+            req_key = req.get("rel_path") or req.get("name") or ""
+            mapped_profile = request_auth_profiles.get(req_key) or request_auth_profiles.get(req.get("name") or "")
+            # run-level default applies only when explicitly provided
+            effective_profile = mapped_profile or auth_profile_default
             result = self._run_request(
                 req,
                 variables=variables,
@@ -382,6 +392,9 @@ class BrunoRunner:
                 collection_auth=coll_auth,
                 collection_auth_mode=coll_auth_mode,
                 timeout=timeout,
+                auth_broker=auth_broker,
+                auth_profile=effective_profile,
+                auth_profile_env=auth_profile_env,
             )
             results.append(result)
             status = result.get("status")
@@ -484,6 +497,9 @@ class BrunoRunner:
         collection_auth: Dict[str, Any],
         collection_auth_mode: str,
         timeout: float,
+        auth_broker: Any = None,
+        auth_profile: Optional[str] = None,
+        auth_profile_env: str = "default",
     ) -> Dict[str, Any]:
         name = req.get("name")
         method = (req.get("method") or "GET").upper()
@@ -506,6 +522,30 @@ class BrunoRunner:
             effective_auth = collection_auth
             effective_auth_mode = collection_auth_mode if collection_auth else "inherit"
         headers, params, httpx_auth, auth_note = _apply_auth(headers, params, effective_auth, effective_auth_mode, variables)
+        cookies: Dict[str, str] = {}
+
+        # Optional Auth Broker profile mapping (overrides Bruno auth for this request)
+        auth_source = "bruno"
+        mapped_profile_used = None
+        if auth_profile:
+            if auth_broker is None:
+                auth_note = (auth_note + "; " if auth_note else "") + f"Auth Broker profile '{auth_profile}' requested but no broker was configured."
+            else:
+                try:
+                    auth_result = auth_broker.get_auth(auth_profile, env=auth_profile_env)
+                    # Broker auth overrides Bruno auth
+                    for k, v in (auth_result.headers or {}).items():
+                        headers[str(k)] = str(v)
+                    for k, v in (auth_result.query or {}).items():
+                        params[str(k)] = str(v)
+                    for k, v in (auth_result.cookies or {}).items():
+                        cookies[str(k)] = str(v)
+                    httpx_auth = None  # broker provides explicit headers/cookies/query
+                    auth_source = "auth_broker"
+                    mapped_profile_used = auth_profile
+                    auth_note = (auth_note + "; " if auth_note else "") + f"Auth injected via Auth Broker profile '{auth_profile}' (env={auth_profile_env})."
+                except Exception as e:
+                    auth_note = (auth_note + "; " if auth_note else "") + f"Auth Broker profile '{auth_profile}' failed: {e}" 
 
         # body
         body = req.get("body")
@@ -551,6 +591,8 @@ class BrunoRunner:
             "http_status": None,
             "duration_ms": None,
             "notes": notes,
+            "auth_source": auth_source,
+            "auth_profile": mapped_profile_used,
         }
 
         if not url:
@@ -565,6 +607,8 @@ class BrunoRunner:
                 "params": params,
                 "timeout": timeout,
             }
+            if cookies:
+                req_kwargs["cookies"] = cookies
             if httpx_auth:
                 req_kwargs["auth"] = tuple(httpx_auth)
             if form_data is not None:
@@ -624,6 +668,7 @@ class BrunoRunner:
             result["request"] = {
                 "headers": self.redactor.redact_headers({k: str(v) for k, v in headers.items()}),
                 "params": self.redactor.redact_query({k: str(v) for k, v in params.items()}),
+                "cookies": self.redactor.redact_headers({k: str(v) for k, v in cookies.items()}) if cookies else {},
                 "body_mode": req.get("body_mode"),
                 "body_type": req.get("body_type"),
                 "body": self.redactor.redact_body(json_body if json_body is not None else (form_data if form_data is not None else (content_body[:2000] if isinstance(content_body, str) else content_body))),
