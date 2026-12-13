@@ -1,0 +1,25 @@
+version: 1
+environments:
+  local:
+    services:
+      orders: http://127.0.0.1:8090
+      billing: http://127.0.0.1:8090
+      inventory: http://127.0.0.1:8090
+      portal: http://127.0.0.1:8090
+  staging:
+    services:
+      orders: https://orders.staging.example.com
+      billing: https://billing.staging.example.com
+      inventory: https://inventory.staging.example.com
+      portal: https://portal.staging.example.com
+reporting:
+  capture_dir: reports/http
+  redact_pii: false
+llm:
+  enabled: false
+  provider: openai_compatible
+  base_url: https://api.openai.com/v1
+  model: gpt-4o-mini
+  api_key_env: ATH_LLM_API_KEY
+  temperature: 0.2
+  timeout_seconds: 30

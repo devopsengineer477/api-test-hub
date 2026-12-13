@@ -1,0 +1,84 @@
+openapi: 3.0.3
+info:
+  title: Orders API
+  version: "2.0.0"
+servers:
+  - url: https://orders.example.com
+paths:
+  /api/orders:
+    post:
+      operationId: createOrder
+      summary: Create an order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customerId, items, channel]   # BREAKING: new required field
+              properties:
+                customerId:
+                  type: string
+                channel:
+                  type: string
+                  enum: [WEB, MOBILE]
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [sku, qty]
+                    properties:
+                      sku: { type: string }
+                      qty: { type: integer, minimum: 1 }
+                      unitPrice: { type: number }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+  /api/orders/{orderId}:
+    get:
+      operationId: getOrder
+      summary: Get an order by ID
+      parameters:
+        - in: path
+          name: orderId
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "404":
+          description: Not found
+  # BREAKING: cancelOrder endpoint removed
+components:
+  schemas:
+    Order:
+      type: object
+      required: [id, items, status]   # BREAKING: customerId no longer required
+      properties:
+        id:
+          type: string
+        # BREAKING: customerId removed from response
+        items:
+          type: array
+          items:
+            type: object
+            required: [sku, qty]
+            properties:
+              sku: { type: string }
+              qty: { type: integer }
+              unitPrice: { type: number }
+        status:
+          type: string
+          enum: [PENDING, CONFIRMED, SHIPPED]   # BREAKING: CANCELLED removed, SHIPPED added
+        createdAt:
+          type: string
+        updatedAt:
+          type: string

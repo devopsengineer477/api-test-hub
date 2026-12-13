@@ -1,0 +1,132 @@
+name: create_order_e2e
+description: >
+  Multi-component end-to-end flow: create order -> reserve inventory -> create billing
+  -> poll for confirmation -> verify billing. Demonstrates cross-service auth, variable
+  extraction, assertions, polling (eventual consistency), and cleanup.
+version: 1
+
+variables:
+  customer_id: "CUST-100"
+  sku: "SKU-RED-1"
+  qty: 2
+  unit_price: 49.99
+
+steps:
+  - name: create_order
+    description: Create order in Orders service
+    request:
+      service: orders
+      method: POST
+      path: /api/orders
+      auth_profile: orders_api
+      json:
+        customerId: "{{customer_id}}"
+        items:
+          - sku: "{{sku}}"
+            qty: "{{qty}}"
+            unitPrice: "{{unit_price}}"
+    extract:
+      order_id: "$.id"
+      order_status: "$.status"
+    assert:
+      status: 201
+      body:
+        - path: "$.id"
+          exists: true
+        - path: "$.status"
+          equals: "PENDING"
+        - path: "$.customerId"
+          equals: "{{customer_id}}"
+
+  - name: reserve_inventory
+    description: Reserve inventory for the order
+    request:
+      service: inventory
+      method: POST
+      path: /api/inventory/reservations
+      auth_profile: billing_api   # inventory uses API key in this demo
+      json:
+        orderId: "{{order_id}}"
+        sku: "{{sku}}"
+        qty: "{{qty}}"
+    extract:
+      reservation_id: "$.reservationId"
+    assert:
+      status: 201
+      body:
+        - path: "$.reservationId"
+          exists: true
+        - path: "$.status"
+          equals: "RESERVED"
+
+  - name: create_billing_record
+    description: Create billing/invoice for the order (uses token-exchange auth)
+    request:
+      service: billing
+      method: POST
+      path: /api/billing/invoices
+      auth_profile: partner_exchange
+      json:
+        orderId: "{{order_id}}"
+        customerId: "{{customer_id}}"
+        amount: 99.98
+        currency: "USD"
+    extract:
+      invoice_id: "$.invoiceId"
+    assert:
+      status: 201
+      body:
+        - path: "$.invoiceId"
+          exists: true
+        - path: "$.status"
+          equals: "CREATED"
+
+  - name: wait_for_order_confirmation
+    description: Poll until the order is CONFIRMED (async cross-component processing)
+    request:
+      service: orders
+      method: GET
+      path: /api/orders/{{order_id}}
+      auth_profile: orders_api
+    poll:
+      interval_seconds: 0.5
+      timeout_seconds: 10
+      until:
+        status: 200
+        body:
+          - path: "$.status"
+            equals: "CONFIRMED"
+    extract:
+      final_order_status: "$.status"
+
+  - name: verify_billing_status
+    description: Confirm billing record is marked PAID after confirmation
+    request:
+      service: billing
+      method: GET
+      path: /api/billing/invoices/{{invoice_id}}
+      auth_profile: partner_exchange
+    assert:
+      status: 200
+      body:
+        - path: "$.invoiceId"
+          equals: "{{invoice_id}}"
+        - path: "$.orderId"
+          equals: "{{order_id}}"
+        - path: "$.status"
+          equals: "PAID"
+
+cleanup:
+  - name: cancel_order_on_failure
+    description: Best-effort cleanup if the flow fails mid-way
+    when: on_failure
+    allow_failure: true
+    request:
+      service: orders
+      method: POST
+      path: /api/orders/{{order_id}}/cancel
+      auth_profile: orders_api
+      json:
+        reason: "automated test cleanup"
+    assert:
+      status: [200, 202, 204, 409]

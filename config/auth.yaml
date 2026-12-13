@@ -1,0 +1,105 @@
+version: 1
+
+# Auth profiles for the API Test Intelligence Hub.
+# IMPORTANT: This file contains NO secrets. Secrets are referenced via ${ENV_VAR},
+# file:, or vault:// references and resolved at runtime by the SecretResolver.
+
+defaults:
+  refresh_leeway_seconds: 30
+  timeout_seconds: 10
+  verify_tls: true
+
+secrets:
+  dotenv: ".env"
+  # local_vault: "config/local_vault.json"   # optional for dev/demo
+
+profiles:
+
+  # 1) OAuth2 Client Credentials — typical service-to-service auth.
+  orders_api:
+    type: oauth2_client_credentials
+    token_url: "http://127.0.0.1:8090/oauth/token"
+    client_id: "${ORDERS_CLIENT_ID}"
+    client_secret: "${ORDERS_CLIENT_SECRET}"
+    scope: "orders.read orders.write"
+    client_auth_method: body
+    environments:
+      staging:
+        token_url: "https://idp.staging.example.com/oauth/token"
+        # client_id/secret still come from env vars (or override per env if needed)
+
+  # 2) API key in header — common for internal/billing services.
+  billing_api:
+    type: api_key
+    name: X-API-Key
+    in: header
+    value: "${BILLING_API_KEY}"
+
+  # 3) Static bearer token — local/dev or manually issued token.
+  local_dev:
+    type: bearer_static
+    token: "${LOCAL_DEV_TOKEN}"
+
+  # 4) Self-signed JWT — internal gateway/service account style.
+  gateway_internal:
+    type: jwt_signed
+    algorithm: HS256
+    issuer: "api-test-hub"
+    subject: "qa-automation"
+    audience: "internal-gateway"
+    ttl_seconds: 300
+    secret: "${GATEWAY_JWT_SECRET}"
+
+  # 5) Session login — legacy portal/app that returns a session cookie.
+  legacy_portal:
+    type: session_login
+    login_url: "http://127.0.0.1:8090/auth/login"
+    method: POST
+    content_type: json
+    login_payload:
+      username: "${PORTAL_USERNAME}"
+      password: "${PORTAL_PASSWORD}"
+    extract:
+      mode: cookie
+      cookie_name: sessionid
+
+  # 6) Custom token exchange — bespoke multi-hop flow:
+  #    (A) get IDP token via client credentials, then
+  #    (B) exchange it for an app-specific token.
+  partner_exchange:
+    type: custom_token_exchange
+    variables:
+      client_id: "${PARTNER_CLIENT_ID}"
+      client_secret: "${PARTNER_CLIENT_SECRET}"
+    steps:
+      - name: get_idp_token
+        request:
+          method: POST
+          url: "http://127.0.0.1:8090/partner/idp/token"
+          content_type: form
+          body:
+            grant_type: client_credentials
+            client_id: "{{client_id}}"
+            client_secret: "{{client_secret}}"
+        extract:
+          idp_token: "$.access_token"
+
+      - name: exchange_for_app_token
+        request:
+          method: POST
+          url: "http://127.0.0.1:8090/partner/exchange"
+          content_type: json
+          headers:
+            Authorization: "Bearer {{idp_token}}"
+          body:
+            audience: "orders-api"
+            requested_by: "api-test-hub"
+        extract:
+          app_token: "$.access_token"
+          expires_in: "$.expires_in"
+    inject:
+      mode: header
+      header_name: Authorization
+      prefix: "Bearer "
+      value: "{{app_token}}"
+    expires_in_seconds: "{{expires_in}}"

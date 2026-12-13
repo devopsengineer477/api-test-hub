@@ -1,0 +1,58 @@
+openapi: 3.0.3
+info:
+  title: Billing API
+  version: "1.0.0"
+paths:
+  /api/billing/invoices:
+    post:
+      operationId: createInvoice
+      summary: Create an invoice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, customerId, amount, currency]
+              properties:
+                orderId: { type: string }
+                customerId: { type: string }
+                amount: { type: number }
+                currency: { type: string }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invoice"
+  /api/billing/invoices/{invoiceId}:
+    get:
+      operationId: getInvoice
+      summary: Get an invoice
+      parameters:
+        - in: path
+          name: invoiceId
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invoice"
+components:
+  schemas:
+    Invoice:
+      type: object
+      required: [invoiceId, orderId, status]
+      properties:
+        invoiceId: { type: string }
+        orderId: { type: string }
+        customerId: { type: string }
+        amount: { type: number }
+        currency: { type: string }
+        status:
+          type: string
+          enum: [CREATED, PAID, FAILED]

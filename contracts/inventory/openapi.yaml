@@ -1,0 +1,40 @@
+openapi: 3.0.3
+info:
+  title: Inventory API
+  version: "1.0.0"
+paths:
+  /api/inventory/reservations:
+    post:
+      operationId: reserveInventory
+      summary: Reserve inventory for an order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, sku, qty]
+              properties:
+                orderId: { type: string }
+                sku: { type: string }
+                qty: { type: integer, minimum: 1 }
+      responses:
+        "201":
+          description: Reserved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Reservation"
+components:
+  schemas:
+    Reservation:
+      type: object
+      required: [reservationId, orderId, status]
+      properties:
+        reservationId: { type: string }
+        orderId: { type: string }
+        sku: { type: string }
+        qty: { type: integer }
+        status:
+          type: string
+          enum: [RESERVED, RELEASED]

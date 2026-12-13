@@ -1,0 +1,1639 @@
+import React, { useEffect, useMemo, useState } from 'react'
+
+const api = {
+  async get(path) {
+    const res = await fetch(path)
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || data.ok === false) throw new Error(data.error || data.detail || `Request failed (${res.status})`)
+    return data
+  },
+  async put(path, body) {
+    const res = await fetch(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || data.ok === false) throw new Error(data.error || data.detail || `Request failed (${res.status})`)
+    return data
+  },
+  async post(path, body) {
+    const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || data.ok === false) throw new Error(data.error || data.detail || `Request failed (${res.status})`)
+    return data
+  },
+}
+
+function Badge({ kind, children }) {
+  const cls = { green: 'badge-green', red: 'badge-red', amber: 'badge-amber', blue: 'badge-blue', gray: 'badge-gray' }[kind] || 'badge-gray'
+  return <span className={`badge ${cls}`}>{children}</span>
+}
+
+function StatusBadge({ status }) {
+  const s = String(status || '').toLowerCase()
+  if (s === 'passed' || s === 'ok' || s === 'success') return <Badge kind="green">{status}</Badge>
+  if (s === 'failed' || s === 'error') return <Badge kind="red">{status}</Badge>
+  if (s === 'skipped') return <Badge kind="gray">{status}</Badge>
+  if (s === 'draft') return <Badge kind="amber">{status}</Badge>
+  return <Badge kind="blue">{status || 'unknown'}</Badge>
+}
+
+function Alert({ type = 'info', children }) {
+  if (!children) return null
+  return <div className={`alert alert-${type}`}>{children}</div>
+}
+
+function Empty({ children }) {
+  return <div className="empty">{children || 'Nothing here yet.'}</div>
+}
+
+function fmtTime(ts) {
+  if (!ts) return '-'
+  try { return new Date(ts).toLocaleString() } catch { return ts }
+}
+
+function short(s, n = 70) {
+  if (!s) return ''
+  s = String(s)
+  return s.length > n ? s.slice(0, n) + '…' : s
+}
+
+function JsonBlock({ value, maxHeight = 420 }) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+  return <pre className="code-block" style={{ maxHeight }}>{text}</pre>
+}
+
+function useAsync(asyncFn, deps = [], { immediate = true } = {}) {
+  const [state, setState] = useState({ loading: immediate, error: null, data: null })
+  const run = async (...args) => {
+    setState(s => ({ ...s, loading: true, error: null }))
+    try {
+      const data = await asyncFn(...args)
+      setState({ loading: false, error: null, data })
+      return data
+    } catch (e) {
+      setState({ loading: false, error: e.message || String(e), data: null })
+      throw e
+    }
+  }
+  useEffect(() => { if (immediate) run() }, deps) // eslint-disable-line
+  return { ...state, run, setData: (data) => setState(s => ({ ...s, data })) }
+}
+
+function PageHeader({ title, sub, actions }) {
+  return (
+    <div className="page-header">
+      <div>
+        <h1 className="page-title">{title}</h1>
+        {sub && <p className="page-sub">{sub}</p>}
+      </div>
+      {actions && <div className="header-actions">{actions}</div>}
+    </div>
+  )
+}
+
+/* ---------------- Dashboard ---------------- */
+function DashboardPage() {
+  const { loading, error, data, run } = useAsync(() => api.get('/api/reports/dashboard'), [])
+  const totals = data?.summary?.totals || {}
+  const flows = data?.summary?.flows || []
+  const failures = data?.summary?.recent_failures || []
+  const impact = data?.impact || {}
+  const contracts = data?.summary?.contracts || {}
+
+  const cards = [
+    { label: 'Pass rate', value: `${totals.pass_rate ?? 0}%`, sub: `${totals.passed ?? 0}/${totals.runs ?? 0} runs passed`, color: (totals.pass_rate ?? 0) >= 90 ? 'var(--green)' : ((totals.pass_rate ?? 0) >= 70 ? 'var(--amber)' : 'var(--red)') },
+    { label: 'Total runs', value: totals.runs ?? 0, sub: `${totals.unique_flows ?? 0} unique flows`, color: 'var(--blue)' },
+    { label: 'Failed runs', value: totals.failed ?? 0, sub: 'Needs triage / fix', color: (totals.failed ?? 0) ? 'var(--red)' : 'var(--green)' },
+    { label: 'Flaky flows', value: totals.flaky_flows ?? 0, sub: `${totals.flake_rate ?? 0}% flake rate`, color: (totals.flaky_flows ?? 0) ? 'var(--amber)' : 'var(--green)' },
+    { label: 'Avg MTTR (proxy)', value: totals.avg_mttr_seconds != null ? `${totals.avg_mttr_seconds}s` : 'n/a', sub: 'Failure → next pass', color: 'var(--purple)' },
+    { label: 'Contract violations', value: totals.contract_violations ?? 0, sub: 'Schema/contract failures', color: (totals.contract_violations ?? 0) ? 'var(--red)' : 'var(--green)' },
+  ]
+
+  return (
+    <div>
+      <PageHeader
+        title="Dashboard"
+        sub="Operational view across flow runs, contract checks, and change impact."
+        actions={<button className="btn" onClick={run} disabled={loading}>{loading ? 'Refreshing...' : 'Refresh'}</button>}
+      />
+      <Alert type="error">{error}</Alert>
+      <div className="grid-cards">
+        {cards.map(c => (
+          <div className="card" key={c.label}>
+            <div className="card-label">{c.label}</div>
+            <div className="card-value" style={{ color: c.color }}>{c.value}</div>
+            <div className="card-sub">{c.sub}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">Flow health</h2>
+            <p className="panel-sub">Per-flow execution health from captured run reports.</p>
+          </div>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Flow</th><th>Runs</th><th>Pass</th><th>Fail</th><th>Pass rate</th><th>Stability</th><th>Avg duration</th><th>Contract violations</th><th>Last status</th></tr></thead>
+            <tbody>
+              {flows.length === 0 && <tr><td colSpan="9"><Empty>No flow runs yet. Run a flow to populate metrics.</Empty></td></tr>}
+              {flows.map(f => (
+                <tr key={f.flow_name}>
+                  <td><strong>{f.flow_name}</strong></td>
+                  <td>{f.runs}</td><td>{f.passed}</td><td>{f.failed}</td>
+                  <td>{f.pass_rate}%</td>
+                  <td>{f.is_flaky ? <Badge kind="amber">flaky</Badge> : <Badge kind="green">stable</Badge>}</td>
+                  <td>{f.avg_duration_ms} ms</td>
+                  <td>{f.contract_violations || 0}</td>
+                  <td><StatusBadge status={f.last_status} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">Recent failures</h2>
+            <p className="panel-sub">Triage these first. Use correlation ID for logs/traces and the AI Triage page for diagnosis.</p>
+          </div>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Flow</th><th>Failed step</th><th>Correlation ID</th><th>Report</th></tr></thead>
+            <tbody>
+              {failures.length === 0 && <tr><td colSpan="5"><Empty>No failures.</Empty></td></tr>}
+              {failures.map((f, i) => (
+                <tr key={i}>
+                  <td className="small">{fmtTime(f.started_at)}</td>
+                  <td><strong>{f.flow_name}</strong></td>
+                  <td><code>{f.failed_step || '-'}</code></td>
+                  <td className="mono small">{short(f.correlation_id, 36)}</td>
+                  <td className="small">{f.report}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">Change impact (service → flows)</h2>
+            <p className="panel-sub">Use this to pick the smallest safe test set for a PR.</p>
+          </div>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Service</th><th>Flows</th></tr></thead>
+            <tbody>
+              {Object.keys(impact.services || {}).length === 0 && <tr><td colSpan="2"><Empty>No flow-to-service mappings found.</Empty></td></tr>}
+              {Object.entries(impact.services || {}).map(([svc, fs]) => (
+                <tr key={svc}><td><strong>{svc}</strong></td><td>{(fs || []).join(', ') || '-'}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- Auth ---------------- */
+function AuthPage() {
+  const [config, setConfig] = useState('')
+  const [configPath, setConfigPath] = useState('config/auth.yaml')
+  const [profiles, setProfiles] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [msg, setMsg] = useState(null)
+  const [err, setErr] = useState(null)
+  const [env, setEnv] = useState('default')
+  const [testProfile, setTestProfile] = useState('')
+  const [testResult, setTestResult] = useState(null)
+  const [secretCheck, setSecretCheck] = useState(null)
+  const [checkingSecrets, setCheckingSecrets] = useState(false)
+
+  const load = async () => {
+    setLoading(true); setErr(null)
+    try {
+      const c = await api.get('/api/config/auth')
+      setConfig(c.content)
+      setConfigPath(c.path)
+      const p = await api.get(`/api/auth/profiles?config_path=${encodeURIComponent('config/auth.yaml')}&env=${encodeURIComponent(env)}`)
+      setProfiles(p.profiles || [])
+      if (!testProfile && (p.profiles || []).length) setTestProfile(p.profiles[0].profile)
+    } catch (e) { setErr(e.message) }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => { load() }, []) // eslint-disable-line
+
+  const save = async () => {
+    setSaving(true); setMsg(null); setErr(null)
+    try {
+      await api.put('/api/config/auth', { path: configPath, content: config })
+      setMsg('Auth config saved.')
+      await load()
+    } catch (e) { setErr(e.message) }
+    finally { setSaving(false) }
+  }
+
+  const refreshProfiles = async () => {
+    setErr(null)
+    try {
+      const p = await api.get(`/api/auth/profiles?config_path=${encodeURIComponent('config/auth.yaml')}&env=${encodeURIComponent(env)}`)
+      setProfiles(p.profiles || [])
+    } catch (e) { setErr(e.message) }
+  }
+
+  const runTest = async () => {
+    if (!testProfile) return
+    setTesting(true); setTestResult(null); setErr(null)
+    try {
+      const r = await api.post('/api/auth/test', { profile: testProfile, env, config_path: 'config/auth.yaml' })
+      setTestResult(r)
+    } catch (e) { setErr(e.message) }
+    finally { setTesting(false) }
+  }
+
+  const runSecretCheck = async () => {
+    setCheckingSecrets(true); setSecretCheck(null); setErr(null)
+    try {
+      const r = await api.get(`/api/auth/secrets/check?config_path=${encodeURIComponent('config/auth.yaml')}&env=${encodeURIComponent(env)}`)
+      setSecretCheck(r)
+    } catch (e) { setErr(e.message) }
+    finally { setCheckingSecrets(false) }
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Auth Profiles"
+        sub="Manage auth configs for all services (OAuth2, API key, JWT, session, custom token exchange). Secrets must stay in env/vault references."
+        actions={<><button className="btn" onClick={load} disabled={loading}>Reload</button><button className="btn btn-primary" onClick={save} disabled={saving}>{saving ? 'Saving...' : 'Save config'}</button></>}
+      />
+      <Alert type="error">{err}</Alert>
+      <Alert type="success">{msg}</Alert>
+
+      <div className="split">
+        <div>
+          <div className="panel">
+            <div className="panel-header">
+              <div><h2 className="panel-title">Profiles</h2><p className="panel-sub">Resolved from config for the selected env.</p></div>
+            </div>
+            <div className="panel-body">
+              <div className="form-group mb-16">
+                <label>Environment</label>
+                <div className="flex">
+                  <input type="text" value={env} onChange={e => setEnv(e.target.value)} placeholder="default / staging / prod" />
+                  <button className="btn btn-small" onClick={refreshProfiles}>Apply</button>
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {profiles.length === 0 && <div className="small">No profiles found.</div>}
+                {profiles.map(p => (
+                  <div key={p.profile} className={`list-item ${testProfile === p.profile ? 'active' : ''}`} style={{ border: '1px solid #edf0f3', borderRadius: 8 }} onClick={() => setTestProfile(p.profile)}>
+                    <div className="list-item-title">{p.profile}</div>
+                    <div className="list-item-sub">{p.type}</div>
+                    <div className="list-item-meta">
+                      <Badge kind="blue">{p.type}</Badge>
+                      <Badge kind="gray">{p.env}</Badge>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-header">
+              <div><h2 className="panel-title">Test auth</h2><p className="panel-sub">Acquire token/credentials for a profile (safe summary only).</p></div>
+            </div>
+            <div className="panel-body">
+              <div className="form-group mb-16">
+                <label>Profile</label>
+                <select value={testProfile} onChange={e => setTestProfile(e.target.value)}>
+                  <option value="">Select profile</option>
+                  {profiles.map(p => <option key={p.profile} value={p.profile}>{p.profile}</option>)}
+                </select>
+              </div>
+              <button className="btn btn-primary" onClick={runTest} disabled={testing || !testProfile}>{testing ? 'Testing...' : 'Test profile'}</button>
+              {testResult && (
+                <div className="mt-16">
+                  <Alert type={testResult.ok ? 'success' : 'error'}>{testResult.ok ? 'Auth acquired successfully.' : (testResult.error || 'Auth failed')}</Alert>
+                  <JsonBlock value={testResult} maxHeight={260} />
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <h2 className="panel-title">Environment &amp; secrets presence</h2>
+                <p className="panel-sub">Checks that required secret references are present for the selected env. Shows reference names only — never secret values.</p>
+              </div>
+            </div>
+            <div className="panel-body">
+              <div className="flex mb-16">
+                <button className="btn btn-primary" onClick={runSecretCheck} disabled={checkingSecrets}>{checkingSecrets ? 'Checking...' : 'Check secrets presence'}</button>
+                {secretCheck && <span className="small">Env: <strong>{secretCheck.env}</strong> · {secretCheck.total_profiles} profile(s) · {secretCheck.profiles_with_missing || 0} with missing</span>}
+              </div>
+              {secretCheck && (
+                <>
+                  <Alert type={secretCheck.total_missing === 0 ? 'success' : 'warn'}>
+                    {secretCheck.total_missing === 0
+                      ? 'All secret references for this environment are present.'
+                      : `${secretCheck.total_missing} secret reference(s) missing across ${secretCheck.profiles_with_missing} profile(s).`}
+                  </Alert>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {(secretCheck.profiles || []).map(p => (
+                      <div key={p.profile} style={{ border: '1px solid #edf0f3', borderRadius: 8, padding: 10, background: p.ok ? '#fbfefd' : '#fffaf8' }}>
+                        <div className="flex" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                          <div className="flex" style={{ gap: 8 }}>
+                            <strong>{p.profile}</strong>
+                            <Badge kind="gray">{p.type || 'unknown'}</Badge>
+                          </div>
+                          <Badge kind={p.ok ? 'green' : 'red'}>{p.ok ? 'ready' : `${p.missing_count} missing`}</Badge>
+                        </div>
+                        {p.error && <div className="small" style={{ color: 'var(--red)' }}>{p.error}</div>}
+                        {(p.refs || []).length === 0 && !p.error && <div className="small muted">No secret references (uses plain/literal values only).</div>}
+                        {(p.refs || []).length > 0 && (
+                          <table style={{ marginTop: 6 }}>
+                            <thead><tr><th>Config key</th><th>Kind</th><th>Reference</th><th>Status</th></tr></thead>
+                            <tbody>
+                              {p.refs.map((r, i) => (
+                                <tr key={i}>
+                                  <td className="mono small">{r.config_path}</td>
+                                  <td><Badge kind="blue">{r.kind}</Badge></td>
+                                  <td className="mono small">{r.kind === 'env_template' ? r.ref : (r.name ? (r.kind === 'env' || r.kind === 'dotenv' ? `${r.kind}:${r.name}` : r.name) : (r.path ? `file:${r.path}` : r.ref))}</td>
+                                  <td>{r.present ? <Badge kind="green">present</Badge> : <Badge kind="red">missing</Badge>} <span className="small muted">{r.present ? '' : r.detail}</span></td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+              {!secretCheck && <div className="small muted">Run a check to see which env vars / file / vault references are missing for each profile in <strong>{env}</strong>.</div>}
+            </div>
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-header">
+            <div><h2 className="panel-title">config/auth.yaml</h2><p className="panel-sub">No secrets — use ${'{ENV_VAR}'} / env: / file: / vault:// references.</p></div>
+          </div>
+          <div className="panel-body">
+            <textarea className="tall" value={config} onChange={e => setConfig(e.target.value)} spellCheck={false} />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- Flows ---------------- */
+function FlowsPage() {
+  const [flows, setFlows] = useState([])
+  const [selected, setSelected] = useState(null)
+  const [content, setContent] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [validating, setValidating] = useState(false)
+  const [msg, setMsg] = useState(null)
+  const [err, setErr] = useState(null)
+  const [runResult, setRunResult] = useState(null)
+  const [validation, setValidation] = useState(null)
+  const [env, setEnv] = useState('local')
+  const [varsText, setVarsText] = useState('{\n  \n}')
+  const [autoContracts, setAutoContracts] = useState(true)
+
+  const load = async () => {
+    setLoading(true); setErr(null)
+    try {
+      const r = await api.get('/api/flows')
+      setFlows(r.flows || [])
+      if (!selected && (r.flows || []).length) {
+        await selectFlow(r.flows[0].path)
+      } else if (selected) {
+        await selectFlow(selected, false)
+      }
+    } catch (e) { setErr(e.message) }
+    finally { setLoading(false) }
+  }
+
+  const selectFlow = async (path, clearMsg = true) => {
+    if (clearMsg) { setMsg(null); setErr(null); setRunResult(null); setValidation(null) }
+    setSelected(path)
+    try {
+      const r = await api.get(`/api/flows/content?path=${encodeURIComponent(path)}`)
+      setContent(r.content)
+    } catch (e) { setErr(e.message) }
+  }
+
+  useEffect(() => { load() }, []) // eslint-disable-line
+
+  const save = async () => {
+    if (!selected) return
+    setSaving(true); setMsg(null); setErr(null)
+    try {
+      await api.put('/api/flows/content', { path: selected, content })
+      setMsg('Flow saved.')
+      await load()
+    } catch (e) { setErr(e.message) }
+    finally { setSaving(false) }
+  }
+
+  const validate = async () => {
+    if (!selected) return
+    setValidating(true); setValidation(null); setErr(null)
+    try {
+      // save first? no, validate file on disk
+      const r = await api.post('/api/flows/validate', { flow_path: selected, settings_path: 'config/settings.yaml', env })
+      setValidation(r)
+    } catch (e) { setErr(e.message) }
+    finally { setValidating(false) }
+  }
+
+  const run = async () => {
+    if (!selected) return
+    setRunning(true); setRunResult(null); setErr(null); setMsg(null)
+    try {
+      let variables = {}
+      if (varsText.trim()) {
+        try { variables = JSON.parse(varsText) } catch (e) { throw new Error('Variables must be valid JSON object') }
+      }
+      const r = await api.post('/api/flows/run', {
+        flow_path: selected,
+        env: env || undefined,
+        variables,
+        auth_config: 'config/auth.yaml',
+        settings_path: 'config/settings.yaml',
+        contracts_root: autoContracts ? 'contracts' : null,
+        auto_validate_contracts: autoContracts,
+      })
+      setRunResult(r)
+      if (r.ok) setMsg(`Flow run ${r.result?.status || 'completed'}.`)
+    } catch (e) { setErr(e.message) }
+    finally { setRunning(false) }
+  }
+
+  const newFlow = () => {
+    const name = prompt('New flow file name (e.g. my_flow.yaml):')
+    if (!name) return
+    const path = name.startsWith('flows/') ? name : `flows/${name.endsWith('.yaml') || name.endsWith('.yml') ? name : name + '.yaml'}`
+    const template = `name: ${name.replace(/^flows\//,'').replace(/\.ya?ml$/,'')}\ndescription: New flow\nversion: 1\nenv: local\nvariables: {}\nsteps:\n  - name: step_1\n    request:\n      service: orders\n      method: GET\n      path: /api/example\n      auth_profile: orders_api\n    assert:\n      status: 200\n`
+    setSelected(path)
+    setContent(template)
+    setMsg(`New flow draft loaded (${path}). Click Save to create it.`)
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Flows"
+        sub="Create and run multi-component API flows (extract variables, assert, poll, cleanup) across services."
+        actions={<><button className="btn" onClick={newFlow}>New flow</button><button className="btn" onClick={load} disabled={loading}>Reload</button><button className="btn" onClick={save} disabled={saving || !selected}>{saving ? 'Saving...' : 'Save'}</button></>}
+      />
+      <Alert type="error">{err}</Alert>
+      <Alert type="success">{msg}</Alert>
+
+      <div className="split">
+        <div className="list-pane">
+          <div className="panel-header"><h2 className="panel-title">Flow files</h2></div>
+          {flows.length === 0 && <Empty>No flows found in <code>flows/</code>.</Empty>}
+          {flows.map(f => (
+            <div key={f.path} className={`list-item ${selected === f.path ? 'active' : ''}`} onClick={() => selectFlow(f.path)}>
+              <div className="list-item-title">{f.flow_name || f.name}</div>
+              <div className="list-item-sub">{f.path}</div>
+              <div className="list-item-meta">
+                <Badge kind="gray">{f.steps_count || 0} steps</Badge>
+                {f.env && <Badge kind="blue">{f.env}</Badge>}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div>
+          <div className="panel">
+            <div className="panel-header">
+              <div>
+                <h2 className="panel-title">{selected || 'Select a flow'}</h2>
+                <p className="panel-sub">YAML flow definition. Use {'{{variable}}'} for templating and service+path for env resolution.</p>
+              </div>
+            </div>
+            <div className="panel-body">
+              <textarea className="tall" value={content} onChange={e => setContent(e.target.value)} spellCheck={false} placeholder="Select or create a flow..." />
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-header">
+              <div><h2 className="panel-title">Validate / Run</h2><p className="panel-sub">Runs use config/auth.yaml + config/settings.yaml and can auto-validate responses against contracts.</p></div>
+            </div>
+            <div className="panel-body">
+              <div className="toolbar">
+                <div className="form-group">
+                  <label>Environment</label>
+                  <input type="text" value={env} onChange={e => setEnv(e.target.value)} placeholder="local / staging" />
+                </div>
+                <div className="form-group" style={{ minWidth: 220 }}>
+                  <label>Options</label>
+                  <label style={{ fontWeight: 400, display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <input type="checkbox" checked={autoContracts} onChange={e => setAutoContracts(e.target.checked)} />
+                    Auto-validate contracts
+                  </label>
+                </div>
+                <div className="spacer" />
+                <button className="btn" onClick={validate} disabled={validating || !selected}>{validating ? 'Validating...' : 'Validate'}</button>
+                <button className="btn btn-primary" onClick={run} disabled={running || !selected}>{running ? 'Running...' : 'Run flow'}</button>
+              </div>
+              <div className="form-group">
+                <label>Variables (JSON)</label>
+                <textarea className="medium" value={varsText} onChange={e => setVarsText(e.target.value)} spellCheck={false} style={{ minHeight: 100 }} />
+                <div className="help">Optional runtime overrides, e.g. {'{"customer_id":"CUST-100"}'}</div>
+              </div>
+
+              {validation && (
+                <div className="mt-16">
+                  <Alert type={validation.valid ? 'success' : 'error'}>
+                    {validation.valid ? `Flow is valid (${validation.steps} steps, ${validation.cleanup_steps} cleanup).` : `Flow has ${validation.errors.length} error(s).`}
+                  </Alert>
+                  {(validation.errors || []).length > 0 && <JsonBlock value={{ errors: validation.errors, warnings: validation.warnings }} maxHeight={180} />}
+                  {(validation.warnings || []).length > 0 && validation.valid && <JsonBlock value={{ warnings: validation.warnings }} maxHeight={120} />}
+                </div>
+              )}
+
+              {runResult && (
+                <div className="mt-16">
+                  <Alert type={runResult.ok && runResult.result?.status === 'passed' ? 'success' : 'error'}>
+                    {runResult.ok ? `Run ${runResult.result?.status}. Duration: ${Math.round(runResult.result?.duration_ms || 0)} ms. Report: ${runResult.result?.report_path || '-'}` : (runResult.error || 'Run failed')}
+                  </Alert>
+                  {runResult.result && (
+                    <>
+                      <div className="stat-row">
+                        <div className="stat-pill"><strong>Status</strong> {runResult.result.status}</div>
+                        <div className="stat-pill"><strong>Env</strong> {runResult.result.env}</div>
+                        <div className="stat-pill"><strong>Duration</strong> {Math.round(runResult.result.duration_ms || 0)} ms</div>
+                        <div className="stat-pill"><strong>Correlation</strong> <span className="mono">{short(runResult.result.correlation_id, 20)}</span></div>
+                      </div>
+                      <div className="table-wrap mb-16">
+                        <table>
+                          <thead><tr><th>Step</th><th>Phase</th><th>Status</th><th>HTTP</th><th>Assertions</th><th>Duration</th><th>Error</th></tr></thead>
+                          <tbody>
+                            {(runResult.result.steps || []).map((s, i) => (
+                              <tr key={i}>
+                                <td><strong>{s.name}</strong></td>
+                                <td>{s.phase}</td>
+                                <td><StatusBadge status={s.status} /></td>
+                                <td>{s.response_status ?? '-'}</td>
+                                <td>{(s.assertions || []).length ? `${(s.assertions||[]).filter(a=>a.passed).length}/${(s.assertions||[]).length} passed` : '-'}</td>
+                                <td>{Math.round(s.duration_ms || 0)} ms</td>
+                                <td className="small" style={{ color: s.error ? 'var(--red)' : 'inherit' }}>{short(s.error, 120)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <details>
+                        <summary className="small" style={{ cursor: 'pointer', marginBottom: 8 }}>Full run result (JSON)</summary>
+                        <JsonBlock value={runResult.result} maxHeight={420} />
+                      </details>
+                    </>
+                  )}
+                  {!runResult.ok && runResult.traceback && <pre className="code-block" style={{ maxHeight: 200 }}>{runResult.traceback}</pre>}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- Contracts ---------------- */
+function ContractsPage() {
+  const [specs, setSpecs] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [err, setErr] = useState(null)
+  const [msg, setMsg] = useState(null)
+  const [selectedPath, setSelectedPath] = useState('')
+  const [specDetail, setSpecDetail] = useState(null)
+  const [tab, setTab] = useState('view')
+
+  // validate
+  const [vMethod, setVMethod] = useState('POST')
+  const [vPath, setVPath] = useState('/api/orders')
+  const [vStatus, setVStatus] = useState(200)
+  const [vOpId, setVOpId] = useState('')
+  const [vBody, setVBody] = useState('{\n  \n}')
+  const [vResult, setVResult] = useState(null)
+  const [vLoading, setVLoading] = useState(false)
+
+  // diff
+  const [oldSpec, setOldSpec] = useState('contracts/orders/openapi.yaml')
+  const [newSpec, setNewSpec] = useState('contracts/orders/openapi_v2_breaking.yaml')
+  const [diffResult, setDiffResult] = useState(null)
+  const [diffLoading, setDiffLoading] = useState(false)
+
+  // generate
+  const [gService, setGService] = useState('orders')
+  const [gAuth, setGAuth] = useState('orders_api')
+  const [gEnv, setGEnv] = useState('staging')
+  const [gResult, setGResult] = useState(null)
+  const [gLoading, setGLoading] = useState(false)
+
+  const load = async () => {
+    setLoading(true); setErr(null)
+    try {
+      const r = await api.get('/api/contracts?root_dir=contracts')
+      const items = r.services || []
+      setSpecs(items)
+      if (!selectedPath && items.length) {
+        setSelectedPath(items[0].path)
+        await loadSpec(items[0].path)
+      }
+    } catch (e) { setErr(e.message) }
+    finally { setLoading(false) }
+  }
+
+  const loadSpec = async (path) => {
+    setSelectedPath(path)
+    setErr(null)
+    try {
+      const r = await api.get(`/api/contracts/spec?path=${encodeURIComponent(path)}`)
+      setSpecDetail(r)
+      // prefill validate fields
+      if ((r.operations || []).length) {
+        const op = r.operations[0]
+        setVMethod(op.method); setVPath(op.path); setVOpId(op.operationId || '')
+        const okStatus = (op.responses || []).find(s => String(s).startsWith('2')) || '200'
+        setVStatus(Number(okStatus) || 200)
+      }
+    } catch (e) { setErr(e.message) }
+  }
+
+  useEffect(() => { load() }, []) // eslint-disable-line
+
+  const runValidate = async () => {
+    setVLoading(true); setVResult(null); setErr(null)
+    try {
+      let body = null
+      if (vBody.trim()) body = JSON.parse(vBody)
+      const r = await api.post('/api/contracts/validate', {
+        spec_path: selectedPath,
+        status_code: Number(vStatus),
+        body,
+        operation_id: vOpId || undefined,
+        method: vOpId ? undefined : vMethod,
+        path: vOpId ? undefined : vPath,
+      })
+      setVResult(r.result)
+    } catch (e) { setErr(e.message) }
+    finally { setVLoading(false) }
+  }
+
+  const runDiff = async () => {
+    setDiffLoading(true); setDiffResult(null); setErr(null)
+    try {
+      const r = await api.post('/api/contracts/diff', { old_spec_path: oldSpec, new_spec_path: newSpec })
+      setDiffResult(r)
+    } catch (e) { setErr(e.message) }
+    finally { setDiffLoading(false) }
+  }
+
+  const runGenerate = async () => {
+    setGLoading(true); setGResult(null); setErr(null)
+    try {
+      const r = await api.post('/api/contracts/generate', { spec_path: selectedPath, service_name: gService, auth_profile: gAuth, env: gEnv, max_operations: 20 })
+      setGResult(r)
+    } catch (e) { setErr(e.message) }
+    finally { setGLoading(false) }
+  }
+
+  return (
+    <div>
+      <PageHeader title="Contracts" sub="Manage OpenAPI specs, validate responses, diff breaking changes, and generate flow skeletons." actions={<button className="btn" onClick={load} disabled={loading}>Reload</button>} />
+      <Alert type="error">{err}</Alert>
+      <Alert type="success">{msg}</Alert>
+
+      <div className="split">
+        <div className="list-pane">
+          <div className="panel-header"><h2 className="panel-title">Specs</h2></div>
+          {specs.length === 0 && <Empty>No specs found in <code>contracts/</code>.</Empty>}
+          {specs.map(s => (
+            <div key={s.path} className={`list-item ${selectedPath === s.path ? 'active' : ''}`} onClick={() => loadSpec(s.path)}>
+              <div className="list-item-title">{s.service}</div>
+              <div className="list-item-sub">{s.path}</div>
+              <div className="list-item-meta">
+                {s.info?.version && <Badge kind="blue">v{s.info.version}</Badge>}
+                {s.info?.title && <Badge kind="gray">{short(s.info.title, 24)}</Badge>}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">{specDetail?.info?.title || selectedPath || 'Select a spec'}</h2>
+              <p className="panel-sub">{selectedPath} {specDetail?.info?.version ? `• v${specDetail.info.version}` : ''}</p>
+            </div>
+          </div>
+          <div className="tabs">
+            {[['view','View'],['validate','Validate'],['diff','Diff'],['generate','Generate flow']].map(([k,l]) => (
+              <button key={k} className={`tab ${tab===k?'active':''}`} onClick={() => setTab(k)}>{l}</button>
+            ))}
+          </div>
+          <div className="panel-body">
+            {tab === 'view' && (
+              <>
+                <div className="stat-row">
+                  <div className="stat-pill"><strong>Operations</strong> {(specDetail?.operations || []).length}</div>
+                  <div className="stat-pill"><strong>OpenAPI</strong> {specDetail?.info ? (specDetail?.content?.match(/openapi:\s*["']?([^"'\n]+)/)?.[1] || 'spec') : '-'}</div>
+                </div>
+                <div className="table-wrap mb-16">
+                  <table>
+                    <thead><tr><th>Method</th><th>Path</th><th>Operation ID</th><th>Responses</th></tr></thead>
+                    <tbody>
+                      {(specDetail?.operations || []).map((op, i) => (
+                        <tr key={i} style={{ cursor: 'pointer' }} onClick={() => { setVMethod(op.method); setVPath(op.path); setVOpId(op.operationId || ''); const ok = (op.responses||[]).find(s=>String(s).startsWith('2')); if (ok) setVStatus(Number(ok)||200); setTab('validate'); }}>
+                          <td><Badge kind="blue">{op.method}</Badge></td>
+                          <td className="mono">{op.path}</td>
+                          <td>{op.operationId || '-'}</td>
+                          <td className="small">{(op.responses||[]).join(', ')}</td>
+                        </tr>
+                      ))}
+                      {(!specDetail?.operations || specDetail.operations.length === 0) && <tr><td colSpan="4"><Empty>Select a spec to view operations.</Empty></td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+                <details>
+                  <summary className="small" style={{ cursor:'pointer', marginBottom: 8 }}>Spec source</summary>
+                  <textarea className="tall" value={specDetail?.content || ''} readOnly spellCheck={false} />
+                </details>
+              </>
+            )}
+
+            {tab === 'validate' && (
+              <>
+                <p className="small mb-16">Validate a response body against the selected spec operation. Useful for checking captured responses or contract drift.</p>
+                <div className="form-grid mb-16">
+                  <div className="form-group"><label>Method</label><input type="text" value={vMethod} onChange={e=>setVMethod(e.target.value)} /></div>
+                  <div className="form-group"><label>Path</label><input type="text" value={vPath} onChange={e=>setVPath(e.target.value)} /></div>
+                  <div className="form-group"><label>Status code</label><input type="number" value={vStatus} onChange={e=>setVStatus(e.target.value)} /></div>
+                  <div className="form-group"><label>Operation ID (optional)</label><input type="text" value={vOpId} onChange={e=>setVOpId(e.target.value)} placeholder="createOrder" /></div>
+                  <div className="form-group full"><label>Response body (JSON)</label><textarea className="medium" value={vBody} onChange={e=>setVBody(e.target.value)} spellCheck={false} /></div>
+                </div>
+                <button className="btn btn-primary" onClick={runValidate} disabled={vLoading || !selectedPath}>{vLoading ? 'Validating...' : 'Validate response'}</button>
+                {vResult && (
+                  <div className="mt-16">
+                    <Alert type={vResult.ok ? 'success' : 'error'}>{vResult.ok ? 'Response conforms to contract.' : `Contract validation failed (${vResult.error_count || 0} error(s)).`}</Alert>
+                    <JsonBlock value={vResult} maxHeight={320} />
+                  </div>
+                )}
+              </>
+            )}
+
+            {tab === 'diff' && (
+              <>
+                <p className="small mb-16">Compare two spec versions. Breaking changes are flagged for CI gating.</p>
+                <div className="form-grid mb-16">
+                  <div className="form-group"><label>Old spec</label><input type="text" value={oldSpec} onChange={e=>setOldSpec(e.target.value)} /></div>
+                  <div className="form-group"><label>New spec</label><input type="text" value={newSpec} onChange={e=>setNewSpec(e.target.value)} /></div>
+                </div>
+                <button className="btn btn-primary" onClick={runDiff} disabled={diffLoading}>{diffLoading ? 'Diffing...' : 'Run diff'}</button>
+                {diffResult && (
+                  <div className="mt-16">
+                    <Alert type={diffResult.report?.summary?.has_breaking ? 'error' : 'success'}>
+                      Breaking: {diffResult.report?.summary?.breaking ?? 0} | Non-breaking: {diffResult.report?.summary?.non_breaking ?? 0} | Info: {diffResult.report?.summary?.info ?? 0}
+                    </Alert>
+                    <pre className="code-block light" style={{ maxHeight: 420 }}>{diffResult.markdown}</pre>
+                  </div>
+                )}
+              </>
+            )}
+
+            {tab === 'generate' && (
+              <>
+                <p className="small mb-16">Generate a deterministic flow skeleton from the selected spec. Review and enrich before use.</p>
+                <div className="form-grid mb-16">
+                  <div className="form-group"><label>Service name</label><input type="text" value={gService} onChange={e=>setGService(e.target.value)} /></div>
+                  <div className="form-group"><label>Auth profile</label><input type="text" value={gAuth} onChange={e=>setGAuth(e.target.value)} /></div>
+                  <div className="form-group"><label>Environment</label><input type="text" value={gEnv} onChange={e=>setGEnv(e.target.value)} /></div>
+                </div>
+                <button className="btn btn-primary" onClick={runGenerate} disabled={gLoading || !selectedPath}>{gLoading ? 'Generating...' : 'Generate flow skeleton'}</button>
+                {gResult && (
+                  <div className="mt-16">
+                    <Alert type="success">Draft flow generated ({(gResult.flow?.steps || []).length} steps). Review required.</Alert>
+                    <textarea className="tall" value={gResult.yaml || ''} readOnly spellCheck={false} style={{ minHeight: 360 }} />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- Test Data ---------------- */
+function DataPage() {
+  const [seed, setSeed] = useState(42)
+  const [specPath, setSpecPath] = useState('contracts/orders/openapi.yaml')
+  const [opId, setOpId] = useState('createOrder')
+  const [genResult, setGenResult] = useState(null)
+  const [genLoading, setGenLoading] = useState(false)
+  const [maskInput, setMaskInput] = useState(JSON.stringify({
+    customerId: "CUST-999",
+    name: "Asha Patel",
+    email: "asha.patel@realcorp.example",
+    phone: "+91-9876543210",
+    address: "12 MG Road, Kolkata",
+    orderId: "ORD-555",
+    notes: "VIP customer"
+  }, null, 2))
+  const [maskMode, setMaskMode] = useState('anonymize')
+  const [maskResult, setMaskResult] = useState(null)
+  const [maskLoading, setMaskLoading] = useState(false)
+  const [err, setErr] = useState(null)
+
+  const generateFromSpec = async () => {
+    setGenLoading(true); setErr(null); setGenResult(null)
+    try {
+      const r = await api.post('/api/data/generate', { spec_path: specPath, operation_id: opId || undefined, seed: Number(seed) })
+      setGenResult(r)
+    } catch (e) { setErr(e.message) }
+    finally { setGenLoading(false) }
+  }
+
+  const generateSample = async () => {
+    setGenLoading(true); setErr(null); setGenResult(null)
+    try {
+      const r = await api.post('/api/data/generate', { seed: Number(seed) })
+      setGenResult(r)
+    } catch (e) { setErr(e.message) }
+    finally { setGenLoading(false) }
+  }
+
+  const runMask = async () => {
+    setMaskLoading(true); setErr(null); setMaskResult(null)
+    try {
+      const data = JSON.parse(maskInput)
+      const r = await api.post('/api/data/mask', { data, mode: maskMode })
+      setMaskResult(r)
+    } catch (e) { setErr(e.message) }
+    finally { setMaskLoading(false) }
+  }
+
+  return (
+    <div>
+      <PageHeader title="Test Data Factory" sub="Generate deterministic, cross-component test data and mask/anonymize PII from real-env records." />
+      <Alert type="error">{err}</Alert>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div><h2 className="panel-title">Generate data</h2><p className="panel-sub">Schema-aware generation from OpenAPI, or a sample cross-component dataset (customer → order → invoice → payment).</p></div>
+        </div>
+        <div className="panel-body">
+          <div className="form-grid mb-16">
+            <div className="form-group"><label>Seed (deterministic)</label><input type="number" value={seed} onChange={e=>setSeed(e.target.value)} /></div>
+            <div className="form-group"><label>Spec path (for schema-aware)</label><input type="text" value={specPath} onChange={e=>setSpecPath(e.target.value)} /></div>
+            <div className="form-group"><label>Operation ID</label><input type="text" value={opId} onChange={e=>setOpId(e.target.value)} placeholder="createOrder" /></div>
+          </div>
+          <div className="flex">
+            <button className="btn btn-primary" onClick={generateFromSpec} disabled={genLoading}>{genLoading ? 'Generating...' : 'Generate from spec'}</button>
+            <button className="btn" onClick={generateSample} disabled={genLoading}>Generate sample dataset</button>
+          </div>
+          {genResult && <div className="mt-16"><JsonBlock value={genResult.payload} maxHeight={420} /></div>}
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div><h2 className="panel-title">PII masking / anonymization</h2><p className="panel-sub">Mask for logs/reports, or anonymize deterministically for reusable safe test data.</p></div>
+        </div>
+        <div className="panel-body">
+          <div className="form-grid">
+            <div className="form-group">
+              <label>Input JSON</label>
+              <textarea className="tall" style={{ minHeight: 260 }} value={maskInput} onChange={e=>setMaskInput(e.target.value)} spellCheck={false} />
+            </div>
+            <div className="form-group">
+              <label>Output</label>
+              {maskResult ? <JsonBlock value={maskResult.masked} maxHeight={260} /> : <div className="code-block light" style={{ minHeight: 260, color: 'var(--muted)' }}>Run masking to see output.</div>}
+            </div>
+          </div>
+          <div className="toolbar mt-16" style={{ marginBottom: 0 }}>
+            <div className="form-group" style={{ minWidth: 180 }}>
+              <label>Mode</label>
+              <select value={maskMode} onChange={e=>setMaskMode(e.target.value)}>
+                <option value="anonymize">anonymize (deterministic fake values)</option>
+                <option value="mask">mask (redact)</option>
+              </select>
+            </div>
+            <button className="btn btn-primary" onClick={runMask} disabled={maskLoading}>{maskLoading ? 'Masking...' : 'Mask / Anonymize'}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- AI Copilot ---------------- */
+function AIPage() {
+  const [tab, setTab] = useState('triage')
+  const [err, setErr] = useState(null)
+  const [reports, setReports] = useState([])
+  const [reportPath, setReportPath] = useState('')
+  const [triageResult, setTriageResult] = useState(null)
+  const [triageLoading, setTriageLoading] = useState(false)
+
+  const [covSpec, setCovSpec] = useState('contracts/orders/openapi.yaml')
+  const [covService, setCovService] = useState('orders')
+  const [covFlow, setCovFlow] = useState('flows/create_order_e2e.yaml')
+  const [covResult, setCovResult] = useState(null)
+  const [covLoading, setCovLoading] = useState(false)
+
+  const [askQ, setAskQ] = useState('what breaking changes were found in orders API v2 and what tests should we add?')
+  const [askResult, setAskResult] = useState(null)
+  const [askLoading, setAskLoading] = useState(false)
+
+  const [diffOld, setDiffOld] = useState('contracts/orders/openapi.yaml')
+  const [diffNew, setDiffNew] = useState('contracts/orders/openapi_v2_breaking.yaml')
+  const [diffDraft, setDiffDraft] = useState(null)
+  const [diffLoading, setDiffLoading] = useState(false)
+
+  const [llmMode, setLlmMode] = useState('none') // none | configured | mock
+  const [llmStatus, setLlmStatus] = useState(null)
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await api.get('/api/reports/runs')
+        const runs = r.runs || []
+        setReports(runs)
+        const failed = runs.find(x => x.status === 'failed') || runs[0]
+        if (failed) setReportPath(failed.report_path)
+      } catch (e) { /* ignore */ }
+    })()
+    ;(async () => {
+      try {
+        const s = await api.get('/api/config/llm')
+        setLlmStatus(s.llm || null)
+        // default to configured mode if it is enabled and available
+        if (s.llm && s.llm.enabled && s.llm.available) setLlmMode('configured')
+      } catch (e) { /* ignore */ }
+    })()
+  }, [])
+
+  const runTriage = async () => {
+    if (!reportPath) { setErr('Select a report'); return }
+    setTriageLoading(true); setErr(null); setTriageResult(null)
+    try {
+      const r = await api.post('/api/ai/triage', { report_path: reportPath, llm: llmMode })
+      setTriageResult(r)
+    } catch (e) { setErr(e.message) }
+    finally { setTriageLoading(false) }
+  }
+
+  const runCoverage = async () => {
+    setCovLoading(true); setErr(null); setCovResult(null)
+    try {
+      const r = await api.post('/api/ai/coverage', { spec_path: covSpec, service_name: covService || undefined, flow_paths: covFlow ? [covFlow] : [] })
+      setCovResult(r.result)
+    } catch (e) { setErr(e.message) }
+    finally { setCovLoading(false) }
+  }
+
+  const runAsk = async () => {
+    setAskLoading(true); setErr(null); setAskResult(null)
+    try {
+      const r = await api.post('/api/ai/ask', { question: askQ, top_k: 5, llm: llmMode })
+      setAskResult(r.result)
+    } catch (e) { setErr(e.message) }
+    finally { setAskLoading(false) }
+  }
+
+  const runDiffDraft = async () => {
+    setDiffLoading(true); setErr(null); setDiffDraft(null)
+    try {
+      const r = await api.post('/api/ai/draft-from-diff', { old_spec_path: diffOld, new_spec_path: diffNew })
+      setDiffDraft(r.result)
+    } catch (e) { setErr(e.message) }
+    finally { setDiffLoading(false) }
+  }
+
+  return (
+    <div>
+      <PageHeader title="AI Copilot" sub="Grounded, review-gated assistance: triage failures, find coverage gaps, draft tests from diffs, ask questions over local artifacts." />
+      <Alert type="error">{err}</Alert>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">AI mode</h2>
+            <p className="panel-sub">Deterministic mode works with no model. Optionally use a configured LLM for richer summaries (redacted, review-gated).</p>
+          </div>
+          <div className="flex" style={{ alignItems: 'center' }}>
+            {llmStatus && <Badge kind={llmStatus.enabled && llmStatus.available ? 'green' : 'gray'}>{llmStatus.enabled ? (llmStatus.available ? 'LLM configured' : 'LLM enabled but not ready') : 'no LLM configured'}</Badge>}
+          </div>
+        </div>
+        <div className="panel-body">
+          <div className="form-grid">
+            <div className="form-group">
+              <label>Provider mode for triage / ask</label>
+              <select value={llmMode} onChange={e => setLlmMode(e.target.value)}>
+                <option value="none">Deterministic (no LLM)</option>
+                <option value="configured">Configured LLM (from Settings)</option>
+                <option value="mock">Mock (demo placeholder)</option>
+              </select>
+              <div className="small mt-8 muted">
+                {llmMode === 'configured'
+                  ? (llmStatus?.enabled ? `Using configured provider: ${llmStatus.provider} / ${llmStatus.model || '(model not set)'} (${llmStatus.api_key_present ? 'API key env present' : 'API key env not set'})` : 'Configured LLM is disabled in Settings — deterministic fallback will be used.')
+                  : llmMode === 'mock' ? 'Mock provider returns a deterministic placeholder (no external call).' : 'No model call. Uses grounded deterministic analysis.'}
+              </div>
+            </div>
+            <div className="form-group">
+              <label>Configured LLM status</label>
+              <div className="small" style={{ padding: '10px 0' }}>
+                {llmStatus ? (
+                  <>
+                    <div><strong>Provider:</strong> {llmStatus.provider || 'none'}</div>
+                    <div><strong>Model:</strong> {llmStatus.model || '-'}</div>
+                    <div><strong>Base URL:</strong> {llmStatus.base_url || '-'}</div>
+                    <div><strong>Key env:</strong> {llmStatus.api_key_env || '-'} {llmStatus.api_key_present ? <Badge kind="green">present</Badge> : <Badge kind="amber">not set</Badge>}</div>
+                    <div className="muted mt-8">{llmStatus.status}</div>
+                  </>
+                ) : <span className="muted">Loading...</span>}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="tabs">
+          {[['triage','Failure triage'],['coverage','Coverage gaps'],['diff','Draft from diff'],['ask','Ask (grounded)']].map(([k,l]) => (
+            <button key={k} className={`tab ${tab===k?'active':''}`} onClick={() => setTab(k)}>{l}</button>
+          ))}
+        </div>
+        <div className="panel-body">
+          {tab === 'triage' && (
+            <>
+              <p className="small mb-16">Deterministic triage based on flow report evidence (no secrets/PII sent to LLM). Classifies likely cause and suggests next actions.</p>
+              <div className="form-grid mb-16">
+                <div className="form-group full">
+                  <label>Flow run report</label>
+                  <select value={reportPath} onChange={e=>setReportPath(e.target.value)}>
+                    <option value="">Select a report</option>
+                    {reports.map((r, i) => <option key={i} value={r.report_path}>{r.status} — {r.flow_name} — {fmtTime(r.started_at)} — {r.report_path}</option>)}
+                  </select>
+                </div>
+              </div>
+              <button className="btn btn-primary" onClick={runTriage} disabled={triageLoading || !reportPath}>{triageLoading ? 'Triaging...' : 'Run triage'}</button>
+              {triageResult && (
+                <div className="mt-16">
+                  <div className="stat-row">
+                    <div className="stat-pill"><strong>Provider</strong> {triageResult.provider || 'unknown'}</div>
+                    <div className="stat-pill"><strong>LLM used</strong> {triageResult.llm_used ? 'yes' : 'no (deterministic)'}</div>
+                  </div>
+                  {triageResult.markdown && <pre className="code-block light" style={{ maxHeight: 500 }}>{triageResult.markdown}</pre>}
+                  <details className="mt-16"><summary className="small" style={{ cursor:'pointer' }}>Raw JSON</summary><JsonBlock value={triageResult.result} maxHeight={320} /></details>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'coverage' && (
+            <>
+              <p className="small mb-16">Compare an OpenAPI spec against existing flows to find uncovered operations and missing negative/boundary cases.</p>
+              <div className="form-grid mb-16">
+                <div className="form-group"><label>Spec path</label><input type="text" value={covSpec} onChange={e=>setCovSpec(e.target.value)} /></div>
+                <div className="form-group"><label>Service name</label><input type="text" value={covService} onChange={e=>setCovService(e.target.value)} /></div>
+                <div className="form-group full"><label>Existing flow (optional)</label><input type="text" value={covFlow} onChange={e=>setCovFlow(e.target.value)} placeholder="flows/create_order_e2e.yaml" /></div>
+              </div>
+              <button className="btn btn-primary" onClick={runCoverage} disabled={covLoading}>{covLoading ? 'Analyzing...' : 'Analyze coverage'}</button>
+              {covResult && (
+                <div className="mt-16">
+                  <div className="stat-row">
+                    <div className="stat-pill"><strong>Service</strong> {covResult.service}</div>
+                    <div className="stat-pill"><strong>Coverage</strong> {covResult.covered_operations}/{covResult.total_operations} ({covResult.coverage_percent}%)</div>
+                    <div className="stat-pill"><strong>Suggestions</strong> {(covResult.suggestions||[]).length}</div>
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead><tr><th>Priority</th><th>Area</th><th>Operation</th><th>Suggestion</th></tr></thead>
+                      <tbody>
+                        {(covResult.suggestions||[]).map((s,i) => (
+                          <tr key={i}>
+                            <td><Badge kind={s.priority==='high'?'red':s.priority==='medium'?'amber':'gray'}>{s.priority}</Badge></td>
+                            <td>{s.area}</td>
+                            <td className="small">{s.related_operation || '-'}</td>
+                            <td>{s.suggestion}<div className="small mt-8">{s.rationale}</div></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'diff' && (
+            <>
+              <p className="small mb-16">Generate review-gated test ideas from contract breaking changes.</p>
+              <div className="form-grid mb-16">
+                <div className="form-group"><label>Old spec</label><input type="text" value={diffOld} onChange={e=>setDiffOld(e.target.value)} /></div>
+                <div className="form-group"><label>New spec</label><input type="text" value={diffNew} onChange={e=>setDiffNew(e.target.value)} /></div>
+              </div>
+              <button className="btn btn-primary" onClick={runDiffDraft} disabled={diffLoading}>{diffLoading ? 'Generating...' : 'Draft test ideas'}</button>
+              {diffDraft && (
+                <div className="mt-16">
+                  <Alert type="info">Draft output (review required). Breaking: {diffDraft.diff_summary?.breaking}, Non-breaking: {diffDraft.diff_summary?.non_breaking}.</Alert>
+                  <div className="table-wrap">
+                    <table>
+                      <thead><tr><th>Priority</th><th>Location</th><th>Change</th><th>Suggested test</th></tr></thead>
+                      <tbody>
+                        {(diffDraft.suggested_tests||[]).map((s,i) => (
+                          <tr key={i}>
+                            <td><Badge kind={s.priority==='high'?'red':'amber'}>{s.priority}</Badge></td>
+                            <td className="small mono">{s.location}</td>
+                            <td className="small">{s.change}</td>
+                            <td>{s.test_idea}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'ask' && (
+            <>
+              <p className="small mb-16">Ask a question grounded in local artifacts (contracts, flows, reports, config). Deterministic retrieval; no LLM required.</p>
+              <div className="form-group mb-16">
+                <label>Question</label>
+                <textarea style={{ minHeight: 80 }} value={askQ} onChange={e=>setAskQ(e.target.value)} />
+              </div>
+              <button className="btn btn-primary" onClick={runAsk} disabled={askLoading || !askQ.trim()}>{askLoading ? 'Searching...' : 'Ask'}</button>
+              {askResult && (
+                <div className="mt-16">
+                  <div className="stat-row">
+                    <div className="stat-pill"><strong>Mode</strong> {askResult.mode}</div>
+                    <div className="stat-pill"><strong>Citations</strong> {(askResult.citations||[]).length}</div>
+                  </div>
+                  <pre className="code-block light" style={{ maxHeight: 420 }}>{askResult.answer}</pre>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- Reports ---------------- */
+function ReportsPage() {
+  const [runs, setRuns] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [err, setErr] = useState(null)
+  const [selected, setSelected] = useState(null)
+  const [detail, setDetail] = useState(null)
+
+  const load = async () => {
+    setLoading(true); setErr(null)
+    try {
+      const r = await api.get('/api/reports/runs')
+      setRuns(r.runs || [])
+    } catch (e) { setErr(e.message) }
+    finally { setLoading(false) }
+  }
+
+  const openRun = async (path) => {
+    setSelected(path); setDetail(null); setErr(null)
+    try {
+      const r = await api.get(`/api/reports/run?path=${encodeURIComponent(path)}`)
+      setDetail(r.report)
+    } catch (e) { setErr(e.message) }
+  }
+
+  useEffect(() => { load() }, [])
+
+  return (
+    <div>
+      <PageHeader title="Reports" sub="Browse flow run reports and captured artifacts. Use correlation IDs to trace across services." actions={<button className="btn" onClick={load} disabled={loading}>{loading ? 'Loading...' : 'Refresh'}</button>} />
+      <Alert type="error">{err}</Alert>
+      <div className="split">
+        <div className="list-pane">
+          <div className="panel-header"><h2 className="panel-title">Flow runs</h2></div>
+          {runs.length === 0 && <Empty>No run reports found.</Empty>}
+          {runs.map((r, i) => (
+            <div key={i} className={`list-item ${selected === r.report_path ? 'active' : ''}`} onClick={() => openRun(r.report_path)}>
+              <div className="list-item-title">{r.flow_name}</div>
+              <div className="list-item-sub">{fmtTime(r.started_at)}</div>
+              <div className="list-item-meta">
+                <StatusBadge status={r.status} />
+                <Badge kind="gray">{r.env || '-'}</Badge>
+                {r.failed_step && <Badge kind="red">{r.failed_step}</Badge>}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Report detail</h2>
+              <p className="panel-sub">{selected || 'Select a run report'}</p>
+            </div>
+          </div>
+          <div className="panel-body">
+            {!detail && <Empty>Select a run to view details.</Empty>}
+            {detail && (
+              <>
+                <div className="stat-row">
+                  <div className="stat-pill"><strong>Flow</strong> {detail.flow_name}</div>
+                  <div className="stat-pill"><strong>Status</strong> {detail.status}</div>
+                  <div className="stat-pill"><strong>Env</strong> {detail.env}</div>
+                  <div className="stat-pill"><strong>Duration</strong> {Math.round(detail.duration_ms || 0)} ms</div>
+                  <div className="stat-pill"><strong>Correlation</strong> <span className="mono">{short(detail.correlation_id, 20)}</span></div>
+                </div>
+                <div className="table-wrap mb-16">
+                  <table>
+                    <thead><tr><th>Step</th><th>Phase</th><th>Status</th><th>HTTP</th><th>Assertions</th><th>Error</th></tr></thead>
+                    <tbody>
+                      {(detail.steps || []).map((s, i) => (
+                        <tr key={i}>
+                          <td><strong>{s.name}</strong></td>
+                          <td>{s.phase}</td>
+                          <td><StatusBadge status={s.status} /></td>
+                          <td>{s.response_status ?? '-'}</td>
+                          <td>{(s.assertions||[]).length ? `${(s.assertions||[]).filter(a=>a.passed).length}/${(s.assertions||[]).length}` : '-'}</td>
+                          <td className="small" style={{ color: s.error ? 'var(--red)' : 'inherit' }}>{short(s.error, 140)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <details>
+                  <summary className="small" style={{ cursor:'pointer', marginBottom: 8 }}>Full report JSON</summary>
+                  <JsonBlock value={detail} maxHeight={500} />
+                </details>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ---------------- Settings ---------------- */
+function SettingsPage() {
+  const [content, setContent] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [msg, setMsg] = useState(null)
+  const [err, setErr] = useState(null)
+
+  // LLM settings
+  const [llm, setLlm] = useState({
+    enabled: false,
+    provider: 'openai_compatible',
+    base_url: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    api_key_env: 'ATH_LLM_API_KEY',
+    temperature: 0.2,
+    timeout_seconds: 30,
+  })
+  const [llmStatus, setLlmStatus] = useState(null)
+  const [llmSaving, setLlmSaving] = useState(false)
+  const [llmTesting, setLlmTesting] = useState(false)
+  const [llmTestResult, setLlmTestResult] = useState(null)
+
+  const load = async () => {
+    setLoading(true); setErr(null)
+    try {
+      const r = await api.get('/api/config/settings')
+      setContent(r.content)
+      if (r.llm) {
+        setLlmStatus(r.llm)
+        setLlm(prev => ({
+          ...prev,
+          enabled: !!r.llm.enabled,
+          provider: r.llm.provider || prev.provider,
+          base_url: r.llm.base_url || '',
+          model: r.llm.model || '',
+          api_key_env: r.llm.api_key_env || 'ATH_LLM_API_KEY',
+          temperature: r.llm.temperature ?? 0.2,
+          timeout_seconds: r.llm.timeout_seconds ?? 30,
+        }))
+      }
+    } catch (e) { setErr(e.message) }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { load() }, [])
+
+  const save = async () => {
+    setSaving(true); setMsg(null); setErr(null)
+    try {
+      await api.put('/api/config/settings', { path: 'config/settings.yaml', content })
+      setMsg('Settings saved.')
+      await load()
+    } catch (e) { setErr(e.message) }
+    finally { setSaving(false) }
+  }
+
+  const saveLlm = async () => {
+    setLlmSaving(true); setMsg(null); setErr(null); setLlmTestResult(null)
+    try {
+      const r = await api.put('/api/config/llm', {
+        ...llm,
+        temperature: Number(llm.temperature),
+        timeout_seconds: Number(llm.timeout_seconds),
+      })
+      setLlmStatus(r.llm)
+      setMsg('LLM settings saved to config/settings.yaml.')
+      // refresh raw YAML view too
+      const s = await api.get('/api/config/settings')
+      setContent(s.content)
+    } catch (e) { setErr(e.message) }
+    finally { setLlmSaving(false) }
+  }
+
+  const testLlm = async () => {
+    setLlmTesting(true); setLlmTestResult(null); setErr(null)
+    try {
+      const r = await api.post('/api/ai/test-llm', {})
+      setLlmTestResult(r)
+      if (r.llm) setLlmStatus(r.llm)
+    } catch (e) { setErr(e.message) }
+    finally { setLlmTesting(false) }
+  }
+
+  const setLlmField = (k, v) => setLlm(prev => ({ ...prev, [k]: v }))
+
+  return (
+    <div>
+      <PageHeader title="Settings" sub="Environment/service config and optional AI (LLM) enhancement. Secrets stay in env vars — never in config." actions={<><button className="btn" onClick={load} disabled={loading}>Reload</button></>} />
+      <Alert type="error">{err}</Alert>
+      <Alert type="success">{msg}</Alert>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">AI / LLM configuration (optional)</h2>
+            <p className="panel-sub">Enable an LLM for richer AI Copilot summaries/suggestions. Core testing works without it. The API key is read from an env var (name below) — the key value is never stored or shown.</p>
+          </div>
+          <div className="flex">
+            {llmStatus && <Badge kind={llmStatus.available && llmStatus.enabled ? 'green' : (llmStatus.enabled ? 'amber' : 'gray')}>{llmStatus.enabled ? (llmStatus.available ? 'enabled' : 'enabled (not ready)') : 'disabled (deterministic mode)'}</Badge>}
+          </div>
+        </div>
+        <div className="panel-body">
+          <div className="form-grid mb-16">
+            <div className="form-group">
+              <label>Mode</label>
+              <select value={llm.enabled ? 'enabled' : 'disabled'} onChange={e => setLlmField('enabled', e.target.value === 'enabled')}>
+                <option value="disabled">Disabled — deterministic only (no model)</option>
+                <option value="enabled">Enabled — use configured LLM for AI summaries</option>
+              </select>
+            </div>
+            <div className="form-group">
+              <label>Provider</label>
+              <select value={llm.provider} onChange={e => setLlmField('provider', e.target.value)}>
+                <option value="openai_compatible">OpenAI-compatible (/v1/chat/completions)</option>
+                <option value="mock">Mock (deterministic placeholder, no external call)</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+            <div className="form-group">
+              <label>Base URL</label>
+              <input type="text" value={llm.base_url} onChange={e => setLlmField('base_url', e.target.value)} placeholder="https://api.openai.com/v1" />
+            </div>
+            <div className="form-group">
+              <label>Model</label>
+              <input type="text" value={llm.model} onChange={e => setLlmField('model', e.target.value)} placeholder="gpt-4o-mini" />
+            </div>
+            <div className="form-group">
+              <label>API key env var name (secret stays in env)</label>
+              <input type="text" value={llm.api_key_env} onChange={e => setLlmField('api_key_env', e.target.value)} placeholder="ATH_LLM_API_KEY" />
+              <div className="small mt-8">
+                Key present in environment: {llmStatus ? (llmStatus.api_key_present ? <Badge kind="green">yes</Badge> : <Badge kind="amber">not set</Badge>) : <span className="muted">unknown</span>}
+                <span className="muted"> (value never shown)</span>
+              </div>
+            </div>
+            <div className="form-group">
+              <label>Temperature</label>
+              <input type="number" step="0.1" min="0" max="2" value={llm.temperature} onChange={e => setLlmField('temperature', e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label>Timeout (seconds)</label>
+              <input type="number" min="1" max="300" value={llm.timeout_seconds} onChange={e => setLlmField('timeout_seconds', e.target.value)} />
+            </div>
+          </div>
+
+          <div className="flex mb-16">
+            <button className="btn btn-primary" onClick={saveLlm} disabled={llmSaving}>{llmSaving ? 'Saving...' : 'Save LLM settings'}</button>
+            <button className="btn" onClick={testLlm} disabled={llmTesting}>{llmTesting ? 'Testing...' : 'Test LLM connection'}</button>
+          </div>
+
+          {llmStatus && <div className="small muted mb-16">Status: {llmStatus.status}</div>}
+
+          {llmTestResult && (
+            <Alert type={llmTestResult.ok ? 'success' : 'error'}>
+              {llmTestResult.ok
+                ? `LLM responded (${llmTestResult.provider} / ${llmTestResult.model}). Preview: ${llmTestResult.reply_preview || ''}`
+                : `LLM test failed: ${llmTestResult.error || 'unknown error'}`}
+            </Alert>
+          )}
+
+          <div className="small muted">
+            Notes: LLM output is grounded in redacted local artifacts and is review-gated (never auto-applied). For local models (Ollama/vLLM) use an OpenAI-compatible base URL and a model name; API key may be optional.
+          </div>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div><h2 className="panel-title">config/settings.yaml (raw)</h2><p className="panel-sub">Environments, service base URLs, reporting, and LLM block. Raw editor for advanced changes.</p></div>
+          <button className="btn btn-primary" onClick={save} disabled={saving}>{saving ? 'Saving...' : 'Save YAML'}</button>
+        </div>
+        <div className="panel-body">
+          <textarea className="tall" value={content} onChange={e => setContent(e.target.value)} spellCheck={false} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+
+/* ---------------- Impact ---------------- */
+function ImpactPage() {
+  const [service, setService] = useState('orders')
+  const [result, setResult] = useState(null)
+  const [err, setErr] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [specPath, setSpecPath] = useState('')
+  const [diffRes, setDiffRes] = useState(null)
+
+  const analyze = async () => {
+    setLoading(true); setErr(null); setResult(null)
+    try {
+      const r = await api.get(`/api/reports/impact?service=${encodeURIComponent(service)}`)
+      setResult(r.result || r)
+    } catch (e) { setErr(e.message) }
+    finally { setLoading(false) }
+  }
+
+  const analyzeDiff = async () => {
+    if (!specPath) return
+    setLoading(true); setErr(null); setDiffRes(null)
+    try {
+      const r = await api.post('/api/contracts/diff', { old_spec_path: 'contracts/orders/openapi.yaml', new_spec_path: specPath })
+      // also compute impacted flows via service name
+      const imp = await api.get(`/api/reports/impact?service=${encodeURIComponent(service)}`)
+      const impResult = imp.result || imp
+      setDiffRes({ report: r.report, impacted: impResult.impacted_flows || [] })
+    } catch (e) { setErr(e.message) }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => { analyze() }, [])
+
+  return (
+    <div>
+      <PageHeader title="Impact Analysis" sub="See which flows are affected by a service/contract change. Use this before deploying or merging contract updates." />
+      <Alert type="error">{err}</Alert>
+      <div className="grid-2">
+        <div className="panel">
+          <div className="panel-header">
+            <div><h2 className="panel-title">Impact by service</h2><p className="panel-sub">Find flows that touch a service.</p></div>
+          </div>
+          <div className="panel-body">
+            <div className="form-group mb-16">
+              <label>Service name</label>
+              <div className="row">
+                <input type="text" value={service} onChange={e=>setService(e.target.value)} placeholder="orders" />
+                <button className="btn btn-primary" onClick={analyze} disabled={loading}>{loading ? 'Analyzing...' : 'Analyze'}</button>
+              </div>
+            </div>
+            {result && (
+              <>
+                <div className="small mb-16">Impacted flows for <strong>{(result.changed_services||[]).join(', ') || service}</strong>: {result.impacted_count ?? (result.impacted_flows||[]).length}</div>
+                {(result.impacted_flows||[]).length === 0 && <Empty>No flows reference this service.</Empty>}
+                {(result.impacted_flows||[]).map((f,i) => (
+                  <div key={i} className="flow-step" style={{ cursor: 'default' }}>
+                    <div className="flow-step-name">{f.flow || f.name}</div>
+                    <div className="flow-step-meta"><span>{f.path}</span>{f.reason ? <span> • {f.reason}</span> : null}</div>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </div>
+        <div className="panel">
+          <div className="panel-header">
+            <div><h2 className="panel-title">Contract change impact</h2><p className="panel-sub">Diff a changed spec and see impacted flows for the service.</p></div>
+          </div>
+          <div className="panel-body">
+            <div className="form-group mb-16">
+              <label>New/changed spec path (compared against contracts/orders/openapi.yaml)</label>
+              <input type="text" value={specPath} onChange={e=>setSpecPath(e.target.value)} placeholder="contracts/orders/openapi_v2_breaking.yaml" />
+            </div>
+            <button className="btn" onClick={analyzeDiff} disabled={loading || !specPath}>Diff &amp; show impact</button>
+            {diffRes && (
+              <div className="mt-16">
+                <div className="stat-row">
+                  <div className="stat-pill"><strong>Breaking</strong> {diffRes.report?.summary?.breaking ?? 0}</div>
+                  <div className="stat-pill"><strong>Non-breaking</strong> {diffRes.report?.summary?.non_breaking ?? 0}</div>
+                  <div className="stat-pill"><strong>Impacted flows</strong> {(diffRes.impacted||[]).length}</div>
+                </div>
+                {(diffRes.impacted||[]).map((f,i) => <div key={i} className="small">• {f.flow || f.name} <span className="muted">({f.path})</span></div>)}
+              </div>
+            )}
+            <div className="small mt-16 muted">Tip: use the Contracts page for full diff details and the AI Copilot to draft test ideas from a diff.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+/* ---------------- App ---------------- */
+const NAV = [
+  { id: 'dashboard', label: 'Dashboard', icon: '▣', section: 'Overview' },
+  { id: 'auth', label: 'Auth Profiles', icon: '🔐', section: 'Testing' },
+  { id: 'flows', label: 'Flows', icon: '⟶', section: 'Testing' },
+  { id: 'contracts', label: 'Contracts', icon: '⎘', section: 'Testing' },
+  { id: 'data', label: 'Test Data', icon: '◌', section: 'Testing' },
+  { id: 'ai', label: 'AI Copilot', icon: '✦', section: 'Intelligence' },
+  { id: 'reports', label: 'Reports', icon: '☰', section: 'Intelligence' },
+  { id: 'impact', label: 'Impact', icon: '◎', section: 'Intelligence' },
+  { id: 'settings', label: 'Settings', icon: '⚙', section: 'System' },
+]
+
+export default function App() {
+  const [page, setPage] = useState('dashboard')
+
+  const renderPage = () => {
+    switch (page) {
+      case 'dashboard': return <DashboardPage />
+      case 'auth': return <AuthPage />
+      case 'flows': return <FlowsPage />
+      case 'contracts': return <ContractsPage />
+      case 'data': return <DataPage />
+      case 'ai': return <AIPage />
+      case 'reports': return <ReportsPage />
+      case 'impact': return <ImpactPage />
+      case 'settings': return <SettingsPage />
+      default: return <DashboardPage />
+    }
+  }
+
+  let lastSection = null
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-title">API Test Hub</div>
+          <div className="brand-sub">Multi-component API testing platform</div>
+        </div>
+        {NAV.map(item => {
+          const showSection = item.section !== lastSection
+          lastSection = item.section
+          return (
+            <React.Fragment key={item.id}>
+              {showSection && <div className="nav-section">{item.section}</div>}
+              <button className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => setPage(item.id)}>
+                <span className="nav-icon">{item.icon}</span>
+                <span>{item.label}</span>
+              </button>
+            </React.Fragment>
+          )
+        })}
+        <div style={{ marginTop: 'auto', padding: '14px 10px', fontSize: 11, color: '#6b7280', borderTop: '1px solid rgba(255,255,255,.08)' }}>
+          Modules 1–6 built • Local workspace
+        </div>
+      </aside>
+      <main className="main">
+        {renderPage()}
+      </main>
+    </div>
+  )
+}

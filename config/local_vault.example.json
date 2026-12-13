@@ -1,0 +1,11 @@
+{
+  "services": {
+    "orders": {
+      "client_id": "orders-client-id",
+      "client_secret": "orders-client-secret"
+    },
+    "billing": {
+      "api_key": "billing-api-key"
+    }
+  }
+}
