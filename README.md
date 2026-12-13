@@ -336,10 +336,12 @@ python -m ath report impact --contract contracts/orders/openapi.yaml
 Run an existing Bruno collection from the UI and see per-endpoint results in one go.
 
 - **Import:** point to a Bruno collection folder (`bruno.json`, `.bru` requests, `environments/*.bru`) or a single `.bru` file.
+- **Inheritance:** collection/folder/request inheritance is applied for headers/params/vars/auth (basic merge).
 - **Run:** select environment, override variables, pick requests, run all/selected (sequential) with stop-on-fail option.
+- **Chaining (no JS):** declarative `vars:post-response` extraction is supported (e.g. capture `res.body.id` for later requests). Simple `assert` blocks are evaluated.
 - **Auth:** uses Bruno auth by default (`inherit`/`bearer`/`basic`/`apikey`). Optional mapping to an existing **Auth Broker profile** (run-level default and/or per-request override) for complex token-exchange cases.
-- **Results:** pass/fail/error, HTTP status, duration, simple `assert` evaluation, redacted request/response preview, saved JSON report under `reports/bruno/`.
-- **MVP limits:** Bruno JS `script`/`tests` are detected but not executed; full OAuth2/AWS/Digest flows and advanced multipart/script-chaining are not yet supported.
+- **Results:** pass/fail/error, HTTP status, duration, assertion results, extracted vars, redacted request/response preview, saved JSON report under `reports/bruno/`.
+- **MVP limits:** Bruno JS `script`/`tests` are detected but **not executed** (no JS runtime); full OAuth2/AWS/Digest flows and advanced multipart/binary/GraphQL/script-chaining are not yet supported.
 - **Demo:** `examples/bruno-hub-api/` (safe read-only collection targeting the hub's own API).
 
 ## Security notes

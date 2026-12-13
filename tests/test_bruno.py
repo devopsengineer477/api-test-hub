@@ -93,3 +93,42 @@ def test_run_collection_executes_requests_and_redacts_secret_values(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+def test_collection_folder_inheritance_and_post_response_vars(tmp_path):
+    srv = _start_server()
+    port = srv.server_port
+    try:
+        root = tmp_path / "col"
+        (root / "environments").mkdir(parents=True)
+        _write(root / "bruno.json", json.dumps({"name": "Inherit Demo", "type": "collection"}))
+        _write(root / "collection.bru", "headers {\n  X-Collection: yes\n}\n")
+        (root / "orders").mkdir(parents=True)
+        _write(root / "orders" / "folder.bru", "headers {\n  X-Folder: orders\n}\n")
+        _write(root / "environments" / "local.bru", f"vars {{\n  baseUrl: http://127.0.0.1:{port}\n}}\n")
+
+        _write(root / "orders" / "01-create.bru",
+               "meta {\n  name: Create\n  type: http\n  seq: 1\n}\n\n"
+               "post {\n  url: {{baseUrl}}/items\n  body: json\n  auth: none\n}\n\n"
+               "body:json {\n  {\"name\": \"hello\"}\n}\n\n"
+               "vars:post-response {\n  createdName: res.body.received.name\n}\n\n"
+               "assert {\n  res.status: eq 200\n}\n")
+        _write(root / "orders" / "02-get.bru",
+               "meta {\n  name: Get\n  type: http\n  seq: 2\n}\n\n"
+               "get {\n  url: {{baseUrl}}/items?name={{createdName}}\n  body: none\n  auth: none\n}\n\n"
+               "assert {\n  res.status: eq 200\n}\n")
+
+        runner = BrunoRunner()
+        report = runner.run_collection(root, environment="local")
+        assert report["ok"] is True
+        assert report["counts"]["passed"] == 2
+        # post-response var extraction
+        assert report["results"][0]["extracted_vars"]["createdName"] == "hello"
+        # second request used extracted var
+        assert "name=hello" in report["results"][1]["url"]
+        # inherited headers applied (folder + collection)
+        req_headers = report["results"][0]["request"]["headers"]
+        assert req_headers.get("X-Collection") == "yes"
+        assert req_headers.get("X-Folder") == "orders"
+    finally:
+        srv.shutdown()
+        srv.server_close()

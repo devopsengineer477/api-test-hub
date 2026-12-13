@@ -642,6 +642,26 @@ class BrunoRunner:
             except Exception:
                 resp_text = resp.text
 
+            # extract post-response vars (declarative, no JS)
+            extracted_vars: Dict[str, Any] = {}
+            post_vars = req.get("vars_post_response") or {}
+            if isinstance(post_vars, dict):
+                for vk, vexpr in post_vars.items():
+                    if not vk:
+                        continue
+                    try:
+                        if isinstance(vexpr, str) and vexpr.strip().startswith("res."):
+                            extracted_vars[vk] = _resolve_assert_expr(vexpr.strip(), resp, resp_json)
+                        else:
+                            # literal (may contain {{vars}})
+                            extracted_vars[vk] = _resolve_vars(vexpr, variables)
+                    except Exception:
+                        extracted_vars[vk] = None
+                # update runtime variables for subsequent requests
+                for vk, vv in extracted_vars.items():
+                    if vv is not None:
+                        variables[vk] = vv
+
             # evaluate assertions if present
             assertion_results = []
             if req.get("assertions"):
@@ -658,6 +678,9 @@ class BrunoRunner:
 
             result["status"] = "passed" if passed else "failed"
             result["assertions"] = assertion_results
+            result["extracted_vars"] = {k: ("***REDACTED***" if self.redactor._is_sensitive_name(k) else _safe_preview(v, 200)) for k, v in (extracted_vars or {}).items()}
+            if extracted_vars:
+                notes.append(f"Extracted post-response vars: {', '.join(extracted_vars.keys())}")
             result["response"] = {
                 "status": resp.status_code,
                 "headers": self.redactor.redact_headers({k: str(v) for k, v in list(resp.headers.items())[:40]}),

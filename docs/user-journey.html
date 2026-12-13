@@ -1079,7 +1079,7 @@
                     <li>Set <strong>Auth profile env</strong> (e.g. <code>default</code>/<code>staging</code>) so the broker resolves the right secrets.</li>
                   </ul>
                 </div>
-                <div class="callout info"><strong>MVP limits:</strong> simple <code>assert</code> blocks are evaluated. Bruno JS <code>script</code>/<code>tests</code> are detected but not executed. Full OAuth2/AWS/Digest token flows from Bruno config are not auto-executed in MVP (use Bruno token/bearer/basic/apikey, or map to an Auth Broker profile).</div>
+                <div class="callout info"><strong>MVP limits / supported now:</strong> declarative <code>assert</code> blocks are evaluated and <code>vars:post-response</code> extraction is supported (for request chaining). Collection/folder inheritance is applied. Bruno JS <code>script</code>/<code>tests</code> are detected but <strong>not executed</strong> (no JS runtime). Full OAuth2/AWS/Digest token flows from Bruno config are not auto-executed in MVP (use Bruno token/bearer/basic/apikey, or map to an Auth Broker profile).</div>
               </div>
               <div>
                 <div class="mini-card">

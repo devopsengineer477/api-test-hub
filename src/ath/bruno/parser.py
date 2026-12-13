@@ -260,8 +260,43 @@ def load_environment(path: str | Path) -> Dict[str, Any]:
     }
 
 
+def _merge_defaults(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    # Merge folder/request settings over base defaults (headers/params/vars/auth).
+    out = dict(base)
+    # dict-merge fields
+    for key in ("headers", "params", "vars", "body_form"):
+        merged = dict(base.get(key) or {})
+        merged.update(override.get(key) or {})
+        out[key] = merged
+    # scalar/explicit fields: override when meaningfully set
+    for key in ("auth_mode", "body_mode", "body_type", "body", "docs"):
+        if override.get(key) is not None and override.get(key) != "":
+            out[key] = override.get(key)
+    # auth block: override if present
+    if override.get("auth"):
+        out["auth"] = dict(override.get("auth") or {})
+    # request identity/meta always from override when present
+    for key in ("meta", "_source_path", "_source_name", "method", "url"):
+        if override.get(key) is not None:
+            out[key] = override.get(key)
+    # assertions/scripts/tests/post-response vars are request-level
+    for key in ("assertions", "scripts", "tests", "vars_post_response"):
+        if key in override:
+            out[key] = override.get(key)
+    return out
+
+
+def _load_folder_defaults(folder: Path) -> Dict[str, Any]:
+    p = folder / "folder.bru"
+    if not p.is_file():
+        return {}
+    data = parse_bru_file(p)
+    data["_is_default"] = True
+    return data
+
+
 def load_collection(path: str | Path) -> Dict[str, Any]:
-    """Load a Bruno collection from a folder or a single .bru file."""
+    # Load a Bruno collection from a folder or a single .bru file.
     root = Path(path)
     if root.is_file() and root.suffix == ".bru":
         # Single file: treat as a one-request collection
@@ -290,13 +325,14 @@ def load_collection(path: str | Path) -> Dict[str, Any]:
         except Exception:
             bruno_json = {"_error": "Failed to parse bruno.json"}
 
-    collection_defaults = {}
+    collection_defaults_raw = {}
     collection_bru = root / "collection.bru"
     if collection_bru.is_file():
         try:
-            collection_defaults = parse_bru_file(collection_bru)
+            collection_defaults_raw = parse_bru_file(collection_bru)
+            collection_defaults_raw["_is_default"] = True
         except Exception as e:
-            collection_defaults = {"_error": str(e)}
+            collection_defaults_raw = {"_error": str(e)}
 
     # Load environments
     environments = []
@@ -307,6 +343,37 @@ def load_collection(path: str | Path) -> Dict[str, Any]:
                 environments.append(load_environment(p))
             except Exception as e:
                 environments.append({"name": p.stem, "path": str(p), "variables": {}, "secrets": [], "error": str(e)})
+
+    # Preload folder defaults
+    folder_defaults_cache: Dict[str, Dict[str, Any]] = {}
+
+    def get_folder_defaults(folder: Path) -> Dict[str, Any]:
+        key = str(folder.resolve())
+        if key in folder_defaults_cache:
+            return folder_defaults_cache[key]
+        # build chain from root down to folder
+        chain = []
+        cur = folder
+        while True:
+            chain.append(cur)
+            if cur.resolve() == root.resolve():
+                break
+            if root.resolve() not in cur.resolve().parents and cur.resolve() != root.resolve():
+                break
+            parent = cur.parent
+            if parent == cur:
+                break
+            cur = parent
+        chain.reverse()
+        merged: Dict[str, Any] = dict(collection_defaults_raw) if collection_defaults_raw else {}
+        merged["_is_default"] = True
+        for d in chain:
+            fd = _load_folder_defaults(d)
+            if fd:
+                merged = _merge_defaults(merged, fd)
+                merged["_is_default"] = True
+        folder_defaults_cache[key] = merged
+        return merged
 
     # Load requests (.bru files, excluding collection.bru and folder.bru)
     requests: List[Dict[str, Any]] = []
@@ -330,7 +397,12 @@ def load_collection(path: str | Path) -> Dict[str, Any]:
             if not req.get("method"):
                 # could be a non-http bru file
                 continue
-            requests.append(_normalize_request(req, root))
+            inherited = get_folder_defaults(p.parent)
+            merged_req = _merge_defaults(inherited, req) if inherited else req
+            merged_req["_source_path"] = req.get("_source_path")
+            merged_req["_source_name"] = req.get("_source_name")
+            merged_req["meta"] = req.get("meta") or {}
+            requests.append(_normalize_request(merged_req, root))
         except Exception as e:
             warnings.append(f"Failed to parse {p}: {e}")
 
@@ -349,12 +421,11 @@ def load_collection(path: str | Path) -> Dict[str, Any]:
         "path": str(root),
         "root": str(root),
         "collection_meta": bruno_json,
-        "collection_defaults": _normalize_request(collection_defaults, root) if collection_defaults else {},
+        "collection_defaults": _normalize_request(collection_defaults_raw, root) if collection_defaults_raw else {},
         "environments": environments,
         "requests": requests,
         "warnings": warnings,
     }
-
 
 def _normalize_request(req: Dict[str, Any], root: Path) -> Dict[str, Any]:
     meta = req.get("meta") or {}
@@ -387,6 +458,7 @@ def _normalize_request(req: Dict[str, Any], root: Path) -> Dict[str, Any]:
         "body_form": req.get("body_form") or {},
         "auth": req.get("auth") or {},
         "vars": req.get("vars") or {},
+        "vars_post_response": req.get("vars_post_response") or {},
         "assertions": req.get("assertions") or [],
         "has_scripts": has_scripts,
         "has_tests": has_tests,

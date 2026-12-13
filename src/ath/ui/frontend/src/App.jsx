@@ -736,7 +736,7 @@ function BrunoPage() {
     <div>
       <PageHeader
         title="Bruno Collections"
-        sub="Import a Bruno collection folder, pick an environment, and run all endpoints in one go. Uses Bruno request/auth/env settings (MVP)."
+        sub="Import a Bruno collection folder, pick an environment, and run all endpoints in one go. Supports folder/collection inheritance, env vars, post-response var extraction, and Auth Broker mapping (no JS runtime)."
       />
       <Alert type="error">{err}</Alert>
       <Alert type="success">{msg}</Alert>
@@ -759,7 +759,7 @@ function BrunoPage() {
               <button className="btn btn-primary" onClick={loadCollection} disabled={loading}>{loading ? 'Loading...' : 'Load collection'}</button>
             </div>
           </div>
-          <div className="small muted mt-8">MVP note: scripts/tests in Bruno are detected but not executed. Simple <code>assert</code> blocks are evaluated. Auth comes from Bruno request/collection auth settings.</div>
+          <div className="small muted mt-8">MVP note: scripts/tests JS blocks are detected but not executed (no JS runtime). Declarative <code>assert</code> blocks are evaluated and <code>vars:post-response</code> extraction is supported for chaining. Collection/folder inheritance is applied. Auth comes from Bruno auth or an optional Auth Broker profile mapping.</div>
         </div>
       </div>
 
@@ -940,6 +940,12 @@ function BrunoPage() {
                                               </tbody>
                                             </table>
                                           </div>
+                                        </div>
+                                      )}
+                                      {r.extracted_vars && Object.keys(r.extracted_vars).length > 0 && (
+                                        <div className="mb-16">
+                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Extracted vars (post-response)</div>
+                                          <JsonBlock value={r.extracted_vars} maxHeight={120} />
                                         </div>
                                       )}
                                       <div className="grid-2">
