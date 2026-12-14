@@ -1000,7 +1000,7 @@
                       </ul>
                     </li>
                     <li>Click <strong>Load collection</strong>. Review the detected requests and environments.</li>
-                    <li>Select an <strong>Environment</strong> (e.g. <code>local</code>) and optionally add extra variable overrides (JSON).</li>
+                    <li>Select an <strong>Environment</strong> (e.g. <code>local</code>). If the collection has multiple environments, each is shown in a table — review values and fill missing/secret variables (common after ZIP import, since secrets are not exported). Overrides are used for the run only. You can also add extra JSON variable overrides.</li>
                     <li>Choose requests (select/deselect), use <strong>folder</strong>/text <strong>filter</strong> to find requests, or click <strong>Run</strong> on a single row. Use <strong>Run selected</strong> for batch runs; after a run you can <strong>Select failed only</strong> or <strong>Rerun failed</strong> for quick reruns. Use <strong>Preview (dry run)</strong> to resolve vars/auth/mapping/script-lite/body without sending HTTP (great for debugging real collections).</li>
                     <li>Review results: pass/fail/error/preview counts, HTTP status, duration, assertion results (including script-lite), extracted vars, and redacted request/response details (click a row to expand).</li>
                     <li>Export a saved run report as <strong>JUnit XML / HTML / Markdown</strong> (buttons next to the saved report path), or via CLI (<code>--junit-out</code> / <code>--html-out</code> / <code>--md-out</code>). Use <strong>Download JSON</strong> to save the current run/preview result.</li>

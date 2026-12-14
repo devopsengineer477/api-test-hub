@@ -662,6 +662,9 @@ function BrunoPage() {
   // UI filters
   const [filterText, setFilterText] = useState('')
   const [folderFilter, setFolderFilter] = useState('')
+  // Environment variable overrides (per env name) for secrets/missing values
+  const [envOverrides, setEnvOverrides] = useState({}) // { [envName]: { [varName]: value } }
+  const [envEditorOpen, setEnvEditorOpen] = useState({}) // { [envName]: bool }
 
   const loadBrunoReports = async () => {
     setReportsLoading(true)
@@ -705,8 +708,20 @@ function BrunoPage() {
       setFilterText('')
       // default env
       const envs = r.collection?.environments || []
-      if (envs.length && !envName) setEnvName(envs[0].name)
-      setMsg(`Loaded collection "${r.collection?.name}" (${reqs.length} request(s)).`)
+      const nextEnvName = (envs.length && !envName) ? envs[0].name : (envName || (envs[0]?.name || ''))
+      if (nextEnvName && !envName) setEnvName(nextEnvName)
+      // init per-env override tables (keep empty values; user fills secrets/missing)
+      const nextOverrides = {}
+      const nextOpen = {}
+      envs.forEach((e, idx) => {
+        const name = e.name || `env-${idx + 1}`
+        nextOverrides[name] = {}
+        // open all env tables by default so secrets/missing vars are visible before run
+        nextOpen[name] = true
+      })
+      setEnvOverrides(nextOverrides)
+      setEnvEditorOpen(nextOpen)
+      setMsg(`Loaded collection "${r.collection?.name}" (${reqs.length} request(s), ${envs.length} env(s)).`)
     } catch (e) {
       setCollection(null)
       setErr(e.message)
@@ -793,6 +808,18 @@ function BrunoPage() {
       if (extraVars.trim()) {
         try { vars = JSON.parse(extraVars) } catch (e) { throw new Error('Extra variables must be valid JSON object') }
       }
+      // Merge per-environment table overrides (secrets/missing values) for the selected env.
+      // Only non-empty values are sent; extraVars JSON (below) takes precedence over table values.
+      const tableOverrides = {}
+      const selectedEnvName = envName || ''
+      if (selectedEnvName && envOverrides[selectedEnvName]) {
+        for (const [k, v] of Object.entries(envOverrides[selectedEnvName])) {
+          if (v !== undefined && v !== null && String(v).trim() !== '') {
+            tableOverrides[k] = v
+          }
+        }
+      }
+      const mergedVars = { ...tableOverrides, ...vars }
       const reqs = collection?.requests || []
       const selectedKeys = Array.isArray(selectedKeysOverride)
         ? selectedKeysOverride
@@ -800,7 +827,7 @@ function BrunoPage() {
       const payload = {
         path: collectionPath.trim(),
         environment: envName || undefined,
-        environment_vars: vars,
+        environment_vars: mergedVars,
         selected: (selectedKeys && selectedKeys.length > 0 && (Array.isArray(selectedKeysOverride) || selectedKeys.length < reqs.length)) ? selectedKeys : undefined,
         folder: folderFilter || undefined,
         stop_on_fail: stopOnFail,
@@ -975,10 +1002,105 @@ function BrunoPage() {
                   <div className="small muted mt-8">Saves default/per-request Auth Broker mapping + env/profile-env (no secrets). Stored in <code>config/bruno_mappings.json</code>.</div>
                 </div>
                 <div className="form-group full">
-                  <label>Extra variables (JSON, optional override)</label>
+                  <label>Extra variables (JSON, optional override — overrides table values)</label>
                   <textarea style={{ minHeight: 90 }} value={extraVars} onChange={e => setExtraVars(e.target.value)} spellCheck={false} />
                 </div>
               </div>
+
+              {envs.length > 0 && (
+                <div className="mb-16">
+                  <div className="flex" style={{ justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+                    <div>
+                      <div className="small" style={{ fontWeight: 700, marginBottom: 4 }}>Environments (view / edit before run)</div>
+                      <div className="small muted">Secrets from imported ZIPs are usually not included. Fill missing/secret values here (used as run overrides for the selected environment). Masked values (<code>***</code>) are not resent unless you enter an override.</div>
+                    </div>
+                    <div className="small muted">{envs.length} environment(s)</div>
+                  </div>
+                  <div style={{ display: 'grid', gap: 12, marginTop: 10 }}>
+                    {envs.map((e, idx) => {
+                      const name = e.name || `env-${idx + 1}`
+                      const isSelected = envName === name
+                      const isOpen = !!envEditorOpen[name]
+                      const varsObj = e.variables || {}
+                      const secrets = Array.isArray(e.secrets) ? e.secrets : []
+                      const allKeys = Array.from(new Set([...Object.keys(varsObj), ...secrets]))
+                      const overrides = envOverrides[name] || {}
+                      return (
+                        <div key={name + idx} style={{ border: '1px solid var(--line)', borderRadius: 10, background: isSelected ? '#f8fbff' : '#fff' }}>
+                          <div style={{ padding: '10px 12px', display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center', cursor: 'pointer', flexWrap: 'wrap' }} onClick={() => setEnvEditorOpen(p => ({ ...p, [name]: !p[name] }))}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: 13 }}>{name}</strong>
+                              {isSelected && <Badge kind="green">selected</Badge>}
+                              <Badge kind="gray">{allKeys.length} var(s)</Badge>
+                              {secrets.length > 0 && <Badge kind="amber">{secrets.length} secret(s)</Badge>}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              {!isSelected && <button className="btn btn-sm" onClick={(ev) => { ev.stopPropagation(); setEnvName(name) }}>Use for run</button>}
+                              <span className="small muted">{isOpen ? 'Hide' : 'Show'}</span>
+                            </div>
+                          </div>
+                          {isOpen && (
+                            <div style={{ padding: '0 12px 12px 12px' }}>
+                              {allKeys.length === 0 && <div className="small muted">No variables found in this environment file.</div>}
+                              {allKeys.length > 0 && (
+                                <div className="table-wrap">
+                                  <table>
+                                    <thead>
+                                      <tr>
+                                        <th>Variable</th>
+                                        <th>Value (from file)</th>
+                                        <th>Override for run</th>
+                                        <th>Notes</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {allKeys.map((k) => {
+                                        const fileVal = varsObj[k]
+                                        const isSecret = secrets.includes(k) || fileVal === '***'
+                                        const isMasked = fileVal === '***'
+                                        const isMissing = fileVal === undefined || fileVal === null || String(fileVal) === ''
+                                        const overrideVal = overrides[k] ?? ''
+                                        return (
+                                          <tr key={k}>
+                                            <td className="mono small">{k}</td>
+                                            <td className="small mono" style={{ maxWidth: 260, wordBreak: 'break-word' }}>
+                                              {isMasked ? <span className="muted">*** (masked)</span> : (isMissing ? <span className="muted">(empty)</span> : String(fileVal))}
+                                            </td>
+                                            <td style={{ minWidth: 220 }}>
+                                              <input
+                                                type={isSecret ? 'password' : 'text'}
+                                                value={overrideVal}
+                                                placeholder={isSecret ? 'Enter secret / value for this run' : (isMissing ? 'Enter value' : 'Override (optional)')}
+                                                onChange={(ev) => {
+                                                  const v = ev.target.value
+                                                  setEnvOverrides(prev => ({
+                                                    ...prev,
+                                                    [name]: { ...(prev[name] || {}), [k]: v }
+                                                  }))
+                                                }}
+                                                onClick={(ev) => ev.stopPropagation()}
+                                                style={{ width: '100%', fontSize: 12, padding: '6px 8px' }}
+                                              />
+                                            </td>
+                                            <td className="small">
+                                              {isSecret && <Badge kind="amber">secret</Badge>} {isMissing && !isMasked && <Badge kind="red">missing</Badge>} {isMasked && <span className="muted">set override to use</span>}
+                                            </td>
+                                          </tr>
+                                        )
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                              <div className="small muted mt-8">Overrides apply only to the current run (sent as <code>environment_vars</code>). They are not written to the collection file.</div>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="flex mb-16" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                 <div className="flex" style={{ gap: 12, flexWrap: 'wrap' }}>
