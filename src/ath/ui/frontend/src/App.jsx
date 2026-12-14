@@ -38,6 +38,7 @@ function StatusBadge({ status }) {
   if (s === 'failed' || s === 'error') return <Badge kind="red">{status}</Badge>
   if (s === 'skipped') return <Badge kind="gray">{status}</Badge>
   if (s === 'draft') return <Badge kind="amber">{status}</Badge>
+  if (s === 'dry_run' || s === 'dry-run' || s === 'preview') return <Badge kind="blue">dry-run</Badge>
   return <Badge kind="blue">{status || 'unknown'}</Badge>
 }
 
@@ -634,6 +635,7 @@ function BrunoPage() {
   const [collection, setCollection] = useState(null)
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
+  const [previewing, setPreviewing] = useState(false)
   const [err, setErr] = useState(null)
   const [msg, setMsg] = useState(null)
   const [envName, setEnvName] = useState('')
@@ -689,7 +691,7 @@ function BrunoPage() {
   }, [])
 
   const loadCollection = async () => {
-    if (!collectionPath.trim()) { setErr('Enter a Bruno collection folder path.'); return }
+    if (!collectionPath.trim()) { setErr('Enter a Bruno collection path (folder, .bru/.yml, or .zip).'); return }
     setLoading(true); setErr(null); setMsg(null); setRunResult(null)
     try {
       const r = await api.post('/api/bruno/load', { path: collectionPath.trim() })
@@ -781,9 +783,11 @@ function BrunoPage() {
     finally { setPresetBusy(false) }
   }
 
-  const run = async (selectedKeysOverride = null) => {
+  const run = async (selectedKeysOverride = null, opts = {}) => {
     if (!collectionPath.trim()) { setErr('Load a collection first.'); return }
-    setRunning(true); setErr(null); setMsg(null); setRunResult(null); setExpanded({})
+    const dryRun = !!opts.dryRun
+    if (dryRun) setPreviewing(true); else setRunning(true)
+    setErr(null); setMsg(null); setRunResult(null); setExpanded({})
     try {
       let vars = {}
       if (extraVars.trim()) {
@@ -801,27 +805,39 @@ function BrunoPage() {
         folder: folderFilter || undefined,
         stop_on_fail: stopOnFail,
         timeout_seconds: Number(timeoutSeconds) || 30,
+        dry_run: dryRun || undefined,
         auth_profile: authProfileDefault || undefined,
         auth_profile_env: authProfileEnv || 'default',
         auth_broker_config: 'config/auth.yaml',
         request_auth_profiles: Object.fromEntries(Object.entries(requestAuthProfiles).filter(([_, v]) => !!v)),
       }
-      const r = await api.post('/api/bruno/run', payload)
+      const r = await api.post(dryRun ? '/api/bruno/preview' : '/api/bruno/run', payload)
       setRunResult(r)
       if (r.ok) {
-        setMsg(`Run completed: ${r.counts?.passed || 0} passed, ${r.counts?.failed || 0} failed, ${r.counts?.error || 0} error(s).`)
+        if (dryRun) {
+          setMsg(`Dry-run preview ready: ${r.counts?.dry_run || 0} request(s) resolved (no HTTP sent).`)
+        } else {
+          setMsg(`Run completed: ${r.counts?.passed || 0} passed, ${r.counts?.failed || 0} failed, ${r.counts?.error || 0} error(s).`)
+          loadBrunoReports()
+        }
       } else {
-        setErr(r.error || 'Run failed')
+        setErr(r.error || (dryRun ? 'Preview failed' : 'Run failed'))
       }
-      loadBrunoReports()
     } catch (e) {
       setErr(e.message)
-    } finally { setRunning(false) }
+    } finally {
+      if (dryRun) setPreviewing(false); else setRunning(false)
+    }
   }
 
   const runSingle = async (reqKey) => {
     if (!reqKey) return
     await run([reqKey])
+  }
+
+  const previewSingle = async (reqKey) => {
+    if (!reqKey) return
+    await run([reqKey], { dryRun: true })
   }
 
   const selectFailedOnly = () => {
@@ -841,6 +857,19 @@ function BrunoPage() {
     const failedKeys = results.filter(r => r.status === 'failed' || r.status === 'error').map(r => r.rel_path || r.name).filter(Boolean)
     if (!failedKeys.length) { setMsg('No failed/error requests to rerun.'); return }
     await run(failedKeys)
+  }
+
+  const downloadRunJson = () => {
+    if (!runResult) return
+    const blob = new Blob([JSON.stringify(runResult, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `bruno-${runResult.dry_run ? 'preview' : 'run'}-${Date.now()}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
   }
 
   const requests = collection?.requests || []
@@ -866,7 +895,7 @@ function BrunoPage() {
     <div>
       <PageHeader
         title="Bruno Collections"
-        sub="Import a Bruno collection folder, pick an environment, and run all endpoints in one go. Supports folder/collection inheritance, env vars, script-lite chaining (no JS runtime), and Auth Broker mapping."
+        sub="Import a Bruno collection (folder, .zip, .bru/.yml), pick an environment, and run all endpoints in one go. Supports folder/collection inheritance, env vars, script-lite chaining (no JS runtime), and Auth Broker mapping."
       />
       <Alert type="error">{err}</Alert>
       <Alert type="success">{msg}</Alert>
@@ -875,14 +904,14 @@ function BrunoPage() {
         <div className="panel-header">
           <div>
             <h2 className="panel-title">Load collection</h2>
-            <p className="panel-sub">Provide a path to a Bruno collection folder (contains bruno.json / .bru files) or a single .bru file.</p>
+            <p className="panel-sub">Provide a path to a Bruno collection folder (bruno.json / opencollection.yml), a .bru/.yml request file, or a .zip export.</p>
           </div>
         </div>
         <div className="panel-body">
           <div className="form-grid">
             <div className="form-group" style={{ gridColumn: 'span 2' }}>
               <label>Collection folder path</label>
-              <input type="text" value={collectionPath} onChange={e => setCollectionPath(e.target.value)} placeholder="C:\path\to\bruno-collection  or  /path/to/collection" />
+              <input type="text" value={collectionPath} onChange={e => setCollectionPath(e.target.value)} placeholder="C:\path\to\collection  or  /path/to/collection.zip" />
             </div>
             <div className="form-group">
               <label>&nbsp;</label>
@@ -967,8 +996,9 @@ function BrunoPage() {
                   <input type="text" value={filterText} onChange={e => setFilterText(e.target.value)} placeholder="Filter requests (name/path/method)" style={{ minWidth: 220 }} />
                   <button className="btn btn-sm" onClick={toggleAll}>{selectAll ? 'Deselect all' : 'Select all'}</button>
                   <button className="btn btn-sm" onClick={selectFailedOnly} disabled={!runResult || !(runResult.results||[]).some(r => r.status === 'failed' || r.status === 'error')}>Select failed only</button>
-                  <button className="btn btn-sm" onClick={rerunFailed} disabled={running || !runResult || !(runResult.results||[]).some(r => r.status === 'failed' || r.status === 'error')}>Rerun failed</button>
-                  <button className="btn btn-primary" onClick={() => run()} disabled={running || requests.length === 0}>{running ? 'Running...' : 'Run selected'}</button>
+                  <button className="btn btn-sm" onClick={rerunFailed} disabled={running || previewing || !runResult || !(runResult.results||[]).some(r => r.status === 'failed' || r.status === 'error')}>Rerun failed</button>
+                  <button className="btn btn-sm" onClick={() => run(null, { dryRun: true })} disabled={running || previewing || requests.length === 0}>{previewing ? 'Previewing...' : 'Preview (dry run)'}</button>
+                  <button className="btn btn-primary" onClick={() => run()} disabled={running || previewing || requests.length === 0}>{running ? 'Running...' : 'Run selected'}</button>
                 </div>
               </div>
 
@@ -988,7 +1018,7 @@ function BrunoPage() {
                       <th>Bruno auth</th>
                       <th>Auth Broker profile</th>
                       <th>Flags</th>
-                      <th>Run</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1018,7 +1048,10 @@ function BrunoPage() {
                             {r.has_assertions && <Badge kind="green">assert</Badge>} {r.has_tests && <Badge kind="amber">tests</Badge>} {r.has_scripts && <Badge kind="amber">script</Badge>}
                           </td>
                           <td>
-                            <button className="btn btn-sm" onClick={() => runSingle(key)} disabled={running}>Run</button>
+                            <div className="flex" style={{ gap: 6, flexWrap: 'wrap' }}>
+                              <button className="btn btn-sm" onClick={() => previewSingle(key)} disabled={running || previewing}>Preview</button>
+                              <button className="btn btn-sm" onClick={() => runSingle(key)} disabled={running || previewing}>Run</button>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -1033,13 +1066,19 @@ function BrunoPage() {
             <div className="panel-header">
               <div>
                 <h2 className="panel-title">Run results</h2>
-                <p className="panel-sub">{runResult ? `Completed in ${Math.round(runResult.duration_ms || 0)} ms` : 'Run the collection to see results.'}</p>
+                <p className="panel-sub">{runResult ? (runResult.dry_run ? `Preview completed in ${Math.round(runResult.duration_ms || 0)} ms (no HTTP sent)` : `Completed in ${Math.round(runResult.duration_ms || 0)} ms`) : 'Run or preview the collection to see results.'}</p>
               </div>
               {counts && (
                 <div className="flex">
                   <Badge kind="gray">total {counts.total}</Badge>
-                  <Badge kind="green">pass {counts.passed}</Badge>
-                  <Badge kind="red">fail {counts.failed}</Badge>
+                  {runResult?.dry_run ? (
+                    <Badge kind="blue">preview {counts.dry_run || 0}</Badge>
+                  ) : (
+                    <>
+                      <Badge kind="green">pass {counts.passed}</Badge>
+                      <Badge kind="red">fail {counts.failed}</Badge>
+                    </>
+                  )}
                   <Badge kind="amber">err {counts.error}</Badge>
                 </div>
               )}
@@ -1050,20 +1089,26 @@ function BrunoPage() {
               {runResult && runResult.ok && (
                 <>
                   <div className="stat-row">
-                    <div className="stat-pill"><strong>Passed</strong> {counts?.passed || 0}</div>
-                    <div className="stat-pill"><strong>Failed</strong> {counts?.failed || 0}</div>
+                    {runResult?.dry_run ? (
+                      <div className="stat-pill"><strong>Previewed</strong> {counts?.dry_run || 0}</div>
+                    ) : (
+                      <>
+                        <div className="stat-pill"><strong>Passed</strong> {counts?.passed || 0}</div>
+                        <div className="stat-pill"><strong>Failed</strong> {counts?.failed || 0}</div>
+                      </>
+                    )}
                     <div className="stat-pill"><strong>Errors</strong> {counts?.error || 0}</div>
                     <div className="stat-pill"><strong>Skipped</strong> {counts?.skipped || 0}</div>
                     <div className="stat-pill"><strong>Duration</strong> {Math.round(runResult.duration_ms || 0)} ms</div>
                   </div>
-                  {runResult.report_path && (
-                    <div className="small muted mb-16" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                      <span>Saved report: <code>{runResult.report_path}</code></span>
-                      <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=junit`} target="_blank" rel="noreferrer">Export JUnit</a>
-                      <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=html`} target="_blank" rel="noreferrer">Export HTML</a>
-                      <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=md`} target="_blank" rel="noreferrer">Export MD</a>
-                    </div>
-                  )}
+                  {runResult?.dry_run && <Alert type="info">Dry-run preview: requests were resolved (vars/auth/mapping/scripts-lite/body) but <strong>not sent</strong>. Post-response assertions/scripts are not evaluated.</Alert>}
+                  <div className="small muted mb-16" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    {runResult.report_path ? <span>Saved report: <code>{runResult.report_path}</code></span> : <span>{runResult.dry_run ? 'Dry-run preview (not saved to history).' : 'Report not saved.'}</span>}
+                    <button className="btn btn-sm" onClick={downloadRunJson}>Download JSON</button>
+                    {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=junit`} target="_blank" rel="noreferrer">Export JUnit</a>}
+                    {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=html`} target="_blank" rel="noreferrer">Export HTML</a>}
+                    {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=md`} target="_blank" rel="noreferrer">Export MD</a>}
+                  </div>
                   <div className="table-wrap">
                     <table>
                       <thead><tr><th>Name</th><th>Method</th><th>Status</th><th>HTTP</th><th>Duration</th><th>Notes</th></tr></thead>

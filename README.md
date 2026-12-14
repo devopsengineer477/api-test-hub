@@ -335,15 +335,15 @@ python -m ath report impact --contract contracts/orders/openapi.yaml
 
 Run an existing Bruno collection from the UI or CLI and see per-endpoint results in one go.
 
-- **Import:** point to a Bruno collection folder (`bruno.json`, `.bru` requests, `environments/*.bru`) or a single `.bru` file.
+- **Import:** point to a Bruno collection folder (`bruno.json`/`.bru` or `opencollection.yml`/`.yml` OpenCollection), a single `.bru`/`.yml` request, or a `.zip` export. Environments load from `environments/*.bru` or `environments/*.yml`.
 - **Inheritance:** collection/folder/request inheritance is applied for headers/params/vars/auth (basic merge).
-- **Run:** select environment, override variables, filter/search requests, run a folder/subtree (`--folder`), pick requests, run all/selected or run a single request (sequential) with stop-on-fail option. After a run, you can select failed requests only or rerun failed directly.
+- **Run / preview:** select environment, override variables, filter/search requests, run a folder/subtree (`--folder`), pick requests, run all/selected or run a single request (sequential) with stop-on-fail option. **Preview (dry run)** resolves vars/auth/mapping/script-lite/body (including multipart/GraphQL) but does **not** send HTTP — useful for debugging real collections. After a run, you can select failed requests only or rerun failed directly.
 - **Body/types:** JSON, text, form-urlencoded, multipart form-data (including basic `@file(...)` file refs), and GraphQL (`body:graphql` + `body:graphql:vars` sent as `{query, variables}` JSON envelope).
 - **Chaining & script-lite (no JS runtime):** declarative `vars:post-response` extraction is supported (e.g. capture `res.body.id`). In addition, a **safe best-effort script-lite** parser recognizes common Bruno script patterns (no JS execution) — e.g. `bru.setVar` / `bru.setEnvVar`, `bru.getVar` / `bru.getEnvVar`, simple `const x = res.body...` assignments, pre-request `req.setHeader(...)`, and simple `expect(res...)` test assertions. Unsupported script lines are reported (not executed).
 - **Auth:** uses Bruno auth by default (`inherit`/`bearer`/`basic`/`apikey`). Optional mapping to an existing **Auth Broker profile** (run-level default and/or per-request override) for complex token-exchange cases.
 - **Mapping presets:** save/load named Bruno→Auth Broker mapping presets (default profile + per-request map + env + auth env) in UI or via `config/bruno_mappings.json` (no secrets stored). CLI can run with `--mapping-preset <name>`.
-- **Results & export:** pass/fail/error, HTTP status, duration, assertion results (including script-lite), extracted vars, redacted request/response preview, saved JSON report under `reports/bruno/`. Export run reports as **JUnit XML / HTML / Markdown** (UI export buttons or CLI `--junit-out/--html-out/--md-out`).
-- **History & CLI:** recent run reports are browsable in the UI; CLI supports `ath bruno load <path>`, `ath bruno run <path> --env <name>` (exit code 0 on pass, 1 on failure), and `ath bruno presets list`.
+- **Results & export:** pass/fail/error, HTTP status, duration, assertion results (including script-lite), extracted vars, redacted request/response preview, saved JSON report under `reports/bruno/`. Export run reports as **JUnit XML / HTML / Markdown** (UI export buttons or CLI `--junit-out/--html-out/--md-out`). Download the current run/preview as JSON from the UI; preview runs are not saved to history by default (CLI: use `--out` to save a preview).
+- **History & CLI:** recent run reports are browsable in the UI; CLI supports `ath bruno load <path>`, `ath bruno run <path> --env <name>` (exit code 0 on pass, 1 on failure), `--dry-run` (preview only, no HTTP), and `ath bruno presets list`.
 - **MVP limits:** full JavaScript execution is **not** supported (no JS runtime). Script-lite covers common patterns only; complex scripts/tests, full OAuth2/AWS/Digest flows, and advanced multipart/binary/GraphQL flows may still need manual adaptation or Auth Broker mapping. Common dynamic vars (`{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$guid}}`, `{{$randomInt}}`, `{{$processEnv NAME}}`, etc.) are supported.
 - **Demo:** `examples/bruno-hub-api/` (safe read-only collection targeting the hub's own API).
 
@@ -356,6 +356,9 @@ python -m ath bruno run examples/bruno-hub-api --env local --format summary
 
 # Run a folder only
 python -m ath bruno run examples/bruno-hub-api --env local --folder orders --format summary
+
+# Preview (dry run) — resolve requests without sending HTTP
+python -m ath bruno run examples/bruno-hub-api --env local --dry-run --format summary
 
 # Run with Auth Broker mapping (complex auth cases)
 python -m ath bruno run examples/bruno-hub-api --env local \

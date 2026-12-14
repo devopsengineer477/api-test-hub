@@ -337,3 +337,176 @@ def test_folder_filter_and_graphql_body(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_dry_run_preview_does_not_send_http(tmp_path):
+    # Use a port that is (very likely) not listening; dry-run must NOT attempt HTTP.
+    root = tmp_path / "col"
+    (root / "environments").mkdir(parents=True)
+    (root / "orders").mkdir(parents=True)
+    _write(root / "bruno.json", json.dumps({"name": "DryRun Demo", "type": "collection"}))
+    _write(root / "environments" / "local.bru", "vars {\n  baseUrl: http://127.0.0.1:1\n  token: secret-token\n}\n")
+    # request with vars, auth, script-lite, body
+    _write(root / "orders" / "create.bru",
+           "meta {\n  name: Create Order\n  type: http\n  seq: 1\n}\n\n"
+           "post {\n  url: {{baseUrl}}/orders?rid={{$guid}}\n  body: json\n  auth: bearer\n}\n\n"
+           "auth:bearer {\n  token: {{token}}\n}\n\n"
+           "headers {\n  X-Trace: {{$timestamp}}\n}\n\n"
+           "body:json {\n  {\n    \"name\": \"hello\"\n  }\n}\n\n"
+           "script:pre-request {\n  bru.setVar('name', 'hello')\n}\n\n"
+           "assert {\n  res.status: eq 200\n}\n")
+
+    runner = BrunoRunner()
+    report = runner.run_collection(root, environment="local", dry_run=True)
+    assert report["ok"] is True
+    assert report["dry_run"] is True
+    assert report["counts"]["total"] == 1
+    assert report["counts"]["dry_run"] == 1
+    assert report["counts"]["passed"] == 0
+    assert report["counts"]["failed"] == 0
+    assert report["counts"]["error"] == 0
+
+    r = report["results"][0]
+    assert r["status"] == "dry_run"
+    assert r["http_status"] is None
+    # resolved URL (dynamic var replaced, baseUrl resolved)
+    assert r["request"]["url"].startswith("http://127.0.0.1:1/orders?rid=")
+    assert "{{$guid}}" not in r["request"]["url"]
+    # auth applied (redacted)
+    assert "Authorization" in (r["request"].get("headers") or {})
+    # pre-request script-lite note present
+    assert any("Pre-request script-lite applied" in n for n in (r.get("notes") or []))
+    # dry-run note present
+    assert any("Dry run" in n for n in (r.get("notes") or []))
+    # post-response not evaluated
+    assert any("not evaluated in dry-run" in n for n in (r.get("notes") or []))
+    # body resolved
+    assert isinstance(r["request"]["body"], dict)
+    assert r["request"]["body"]["name"] == "hello"
+    # sensitive token not leaked in redacted request headers
+    assert "secret-token" not in json.dumps(r["request"])
+
+def test_load_yaml_opencollection_zip(tmp_path):
+    import zipfile, textwrap
+
+    col = tmp_path / "my-api"
+    (col / "environments").mkdir(parents=True)
+    (col / "users").mkdir(parents=True)
+
+    _write(col / "opencollection.yml", textwrap.dedent("""\
+    opencollection: "1.0.0"
+    info:
+      name: My YAML API
+    """))
+    _write(col / "environments" / "local.yml", textwrap.dedent("""\
+    name: local
+    variables:
+      - name: baseUrl
+        value: http://127.0.0.1:9999
+      - name: token
+        value: secret123
+        secret: true
+    """))
+    _write(col / "users" / "folder.yml", textwrap.dedent("""\
+    info:
+      name: Users
+      type: folder
+    request:
+      headers:
+        - name: X-Folder
+          value: folder-default
+    """))
+    _write(col / "users" / "get-users.yml", textwrap.dedent("""\
+    info:
+      name: Get Users
+      type: http
+      seq: 1
+    http:
+      method: GET
+      url: "{{baseUrl}}/users"
+      headers:
+        - name: Accept
+          value: application/json
+      params:
+        - name: limit
+          value: "10"
+          type: query
+      auth:
+        type: bearer
+        token: "{{token}}"
+    runtime:
+      assertions:
+        - expression: res.status
+          operator: eq
+          value: "200"
+    """))
+    _write(col / "users" / "create-user.yml", textwrap.dedent("""\
+    info:
+      name: Create User
+      type: http
+      seq: 2
+    http:
+      method: POST
+      url: "{{baseUrl}}/users"
+      body:
+        type: json
+        data: |-
+          {
+            "name": "John Doe"
+          }
+      auth: inherit
+    runtime:
+      scripts:
+        - type: after-response
+          code: |-
+            bru.setVar("userId", res.body.id);
+    """))
+
+    zip_path = tmp_path / "my-api.zip"
+    with zipfile.ZipFile(zip_path, 'w') as z:
+        for p in col.rglob('*'):
+            if p.is_file():
+                z.write(p, p.relative_to(tmp_path))
+
+    # load zip
+    collection = load_collection(zip_path)
+    assert collection["name"] == "My YAML API"
+    assert collection.get("source_zip") == str(zip_path)
+    assert len(collection["environments"]) == 1
+    assert collection["environments"][0]["name"] == "local"
+    assert collection["environments"][0]["variables"]["baseUrl"] == "http://127.0.0.1:9999"
+    assert "token" in collection["environments"][0]["secrets"]
+
+    names = [r["name"] for r in collection["requests"]]
+    assert names == ["Get Users", "Create User"]
+
+    r1 = collection["requests"][0]
+    assert r1["method"] == "GET"
+    assert r1["url"] == "{{baseUrl}}/users"
+    assert r1["headers"]["Accept"] == "application/json"
+    assert r1["headers"]["X-Folder"] == "folder-default"  # inherited from folder.yml
+    assert r1["params"]["limit"] == "10"
+    assert r1["auth"]["type"] == "bearer"
+    assert len(r1["assertions"]) == 1
+    assert r1["assertions"][0]["expression"] == "res.status"
+    assert r1["assertions"][0]["operator"] == "eq 200"
+
+    r2 = collection["requests"][1]
+    assert r2["method"] == "POST"
+    assert r2["body_type"] == "json"
+    assert '"John Doe"' in r2["body"]
+    assert "post_response" in (r2.get("scripts") or {})
+
+    # dry-run resolves without sending HTTP
+    runner = BrunoRunner()
+    report = runner.run_collection(zip_path, environment="local", dry_run=True)
+    assert report["ok"] is True
+    assert report["dry_run"] is True
+    assert report["counts"]["dry_run"] == 2
+    # URL/headers resolved
+    res0 = report["results"][0]
+    assert res0["status"] == "dry_run"
+    assert res0["request"]["url"].startswith("http://127.0.0.1:9999/users")
+    assert res0["request"]["headers"].get("X-Folder") == "folder-default"
+    assert res0["request"]["headers"].get("Authorization") == "***REDACTED***"
+    assert "secret123" not in json.dumps(report)

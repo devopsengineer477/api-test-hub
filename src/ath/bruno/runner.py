@@ -375,6 +375,7 @@ class BrunoRunner:
         folder: Optional[str] = None,  # rel_path prefix (folder filter)
         stop_on_fail: bool = False,
         timeout_seconds: Optional[float] = None,
+        dry_run: bool = False,
         # Optional Auth Broker mapping (overrides Bruno auth when provided)
         auth_broker: Any = None,
         auth_profile_default: Optional[str] = None,
@@ -439,7 +440,7 @@ class BrunoRunner:
             requests = [r for r in requests if r.get("rel_path") in selected_set or r.get("name") in selected_set]
 
         results = []
-        counts = {"total": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0}
+        counts = {"total": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0, "dry_run": 0}
         timeout = timeout_seconds or self.timeout_seconds
 
         request_auth_profiles = request_auth_profiles or {}
@@ -460,6 +461,7 @@ class BrunoRunner:
                 auth_profile=effective_profile,
                 auth_profile_env=auth_profile_env,
                 collection_root=root,
+                dry_run=dry_run,
             )
             results.append(result)
             status = result.get("status")
@@ -484,6 +486,7 @@ class BrunoRunner:
         duration_ms = (time.time() - started) * 1000
         report = {
             "ok": True,
+            "dry_run": bool(dry_run),
             "collection": {
                 "name": collection.get("name"),
                 "path": collection.get("path"),
@@ -566,6 +569,7 @@ class BrunoRunner:
         auth_profile: Optional[str] = None,
         auth_profile_env: str = "default",
         collection_root: Optional[Path] = None,
+        dry_run: bool = False,
     ) -> Dict[str, Any]:
         name = req.get("name")
         method = (req.get("method") or "GET").upper()
@@ -668,8 +672,12 @@ class BrunoRunner:
                 if file_path:
                     resolved_path = _resolve_file_path(file_path, collection_root)
                     if resolved_path and resolved_path.exists() and resolved_path.is_file():
-                        fh = open(resolved_path, "rb")
-                        file_fields.append((key, (resolved_path.name, fh)))
+                        if dry_run:
+                            # Do not open files during preview; record metadata only.
+                            file_fields.append((key, {"filename": resolved_path.name, "path": str(resolved_path), "size_bytes": resolved_path.stat().st_size}))
+                        else:
+                            fh = open(resolved_path, "rb")
+                            file_fields.append((key, (resolved_path.name, fh)))
                     else:
                         # keep as data field but note
                         data_fields[key] = val
@@ -737,6 +745,48 @@ class BrunoRunner:
 
         if not url:
             result["error"] = "Missing URL"
+            return result
+
+        # Dry-run / preview: resolve everything but do NOT send HTTP request.
+        if dry_run:
+            preview_body = json_body if json_body is not None else (form_data if form_data is not None else (content_body[:2000] if isinstance(content_body, str) else content_body))
+            preview_files = None
+            if multipart_files is not None:
+                preview_files = []
+                for fentry in multipart_files:
+                    try:
+                        fname = fentry[0]
+                        fval = fentry[1]
+                        if isinstance(fval, dict):
+                            preview_files.append({"field": fname, **fval})
+                        elif isinstance(fval, (list, tuple)) and len(fval) >= 2:
+                            # (filename, fileobj/metadata)
+                            fn = fval[0]
+                            meta = fval[1]
+                            if isinstance(meta, dict):
+                                preview_files.append({"field": fname, "filename": fn, **meta})
+                            else:
+                                preview_files.append({"field": fname, "filename": fn})
+                        else:
+                            preview_files.append({"field": fname, "filename": str(fval)})
+                    except Exception:
+                        preview_files.append({"field": str(fentry)})
+            result["status"] = "dry_run"
+            result["duration_ms"] = round((time.time() - started) * 1000, 2)
+            result["request"] = {
+                "url": self.redactor.redact_text(str(url)),
+                "method": method,
+                "headers": self.redactor.redact_headers({k: str(v) for k, v in headers.items()}),
+                "params": self.redactor.redact_query({k: str(v) for k, v in params.items()}),
+                "cookies": self.redactor.redact_headers({k: str(v) for k, v in cookies.items()}) if cookies else {},
+                "body_mode": req.get("body_mode"),
+                "body_type": req.get("body_type"),
+                "body": self.redactor.redact_body(preview_body),
+                "files": preview_files,
+            }
+            notes.append("Dry run: request was resolved/previewed but not sent.")
+            if req.get("has_scripts") or req.get("has_tests") or req.get("has_assertions"):
+                notes.append("Post-response scripts/tests/assertions are not evaluated in dry-run (no response). ")
             return result
 
         try:

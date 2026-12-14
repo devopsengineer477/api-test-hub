@@ -761,6 +761,7 @@ def cmd_bruno_run(args: argparse.Namespace) -> int:
         folder=getattr(args, "folder", None),
         stop_on_fail=args.stop_on_fail,
         timeout_seconds=args.timeout,
+        dry_run=bool(getattr(args, "dry_run", False)),
         auth_broker=auth_broker,
         auth_profile_default=auth_profile_default,
         auth_profile_env=auth_profile_env,
@@ -770,15 +771,21 @@ def cmd_bruno_run(args: argparse.Namespace) -> int:
     # Save report
     out_path = args.out
     if not out_path:
-        # default save location
-        out_dir = Path(args.report_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        ts = time.strftime("%Y%m%d_%H%M%S")
-        safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in (coll.get("name") or "bruno"))
-        out_path = str(out_dir / f"{safe_name}_{ts}.json")
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    Path(out_path).write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
-    report["report_path"] = out_path
+        if report.get('dry_run'):
+            out_path = None  # don't pollute run history with previews by default
+        else:
+            # default save location
+            out_dir = Path(args.report_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ts = time.strftime("%Y%m%d_%H%M%S")
+            safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in (coll.get("name") or "bruno"))
+            out_path = str(out_dir / f"{safe_name}_{ts}.json")
+    if out_path:
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        report["report_path"] = out_path
+    else:
+        report["report_path"] = None
 
     # Optional exports
     exports = {}
@@ -807,14 +814,22 @@ def cmd_bruno_run(args: argparse.Namespace) -> int:
         if isinstance(coll_name, dict):
             coll_name = coll_name.get('name') or coll_name.get('path')
         lines.append(f"Collection: {coll_name}")
-        lines.append(f"Status: {'PASS' if report.get('ok') else 'FAIL'}")
+        status_label = 'DRY-RUN' if report.get('dry_run') else ('PASS' if report.get('ok') else 'FAIL')
+        lines.append(f"Status: {status_label}")
         c = report.get('counts') or {}
-        lines.append(f"Requests: {c.get('passed',0)}/{c.get('total',0)} passed, {c.get('failed',0)} failed, {c.get('error',0)} errors, {c.get('skipped',0)} skipped")
-        lines.append(f"Report: {out_path}")
+        if report.get('dry_run'):
+            lines.append(f"Requests: {c.get('dry_run',0)}/{c.get('total',0)} previewed (no HTTP sent), {c.get('error',0)} errors, {c.get('skipped',0)} skipped")
+        else:
+            lines.append(f"Requests: {c.get('passed',0)}/{c.get('total',0)} passed, {c.get('failed',0)} failed, {c.get('error',0)} errors, {c.get('skipped',0)} skipped")
+        if out_path:
+            lines.append(f"Report: {out_path}")
+        elif report.get('dry_run'):
+            lines.append("Report: (not saved; use --out to save preview)")
         for k, v in (report.get('exports') or {}).items():
             lines.append(f"{k.capitalize()} report: {v}")
         for r in report.get("results") or []:
-            mark = "PASS" if r.get("status") == "passed" else ("SKIP" if r.get("status") == "skipped" else "FAIL")
+            _st = r.get("status")
+            mark = "PASS" if _st == "passed" else ("SKIP" if _st == "skipped" else ("DRY" if _st == "dry_run" else "FAIL"))
             code = r.get('http_status') or r.get('status_code') or r.get('status')
             auth_src = r.get('auth_source')
             profile = r.get('auth_profile')
@@ -1035,11 +1050,11 @@ def build_parser() -> argparse.ArgumentParser:
     bruno_sub = bruno.add_subparsers(dest="bruno_command", required=True)
 
     bload = bruno_sub.add_parser("load", help="Load and inspect a Bruno collection or .bru file")
-    bload.add_argument("path", help="Path to Bruno collection folder or .bru file")
+    bload.add_argument("path", help="Path to Bruno collection folder, .bru/.yml file, or .zip export")
     bload.set_defaults(func=cmd_bruno_load)
 
     brun = bruno_sub.add_parser("run", help="Run a Bruno collection (sequential)")
-    brun.add_argument("path", help="Path to Bruno collection folder or .bru file")
+    brun.add_argument("path", help="Path to Bruno collection folder, .bru/.yml file, or .zip export")
     brun.add_argument("--env", default=None, help="Environment name (from collection environments) or path")
     brun.add_argument("--var", action="append", help="Runtime variable override KEY=VALUE (repeatable)")
     brun.add_argument("--select", action="append", help="Request rel_path or name to run (repeatable). Default: all")
@@ -1057,6 +1072,7 @@ def build_parser() -> argparse.ArgumentParser:
     brun.add_argument("--junit-out", default=None, help="Write JUnit XML report to this path")
     brun.add_argument("--html-out", default=None, help="Write HTML report to this path")
     brun.add_argument("--md-out", default=None, help="Write Markdown report to this path")
+    brun.add_argument("--dry-run", action="store_true", help="Resolve/preview requests without sending HTTP (no response/assertion execution)")
     brun.add_argument("--format", choices=["json", "summary"], default="summary", help="Console output format")
     brun.set_defaults(func=cmd_bruno_run)
 

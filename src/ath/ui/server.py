@@ -260,6 +260,7 @@ class BrunoRunRequest(BaseModel):
     folder: Optional[str] = None  # run only requests under this rel_path prefix
     stop_on_fail: bool = False
     timeout_seconds: float = 30.0
+    dry_run: bool = False  # resolve/preview requests without sending HTTP
     # Optional Auth Broker mapping (MVP): override Bruno auth with hub auth profile(s)
     auth_profile: Optional[str] = None              # default profile for all requests
     auth_profile_env: str = "default"               # env for broker profile resolution
@@ -1139,6 +1140,13 @@ def bruno_load(req: BrunoLoadRequest):
     return {"ok": True, "collection": _redact_collection_for_ui(collection)}
 
 
+@app.post("/api/bruno/preview")
+def bruno_preview(req: BrunoRunRequest):
+    # Force dry-run: resolve/preview requests without sending HTTP.
+    req.dry_run = True
+    return bruno_run(req)
+
+
 @app.post("/api/bruno/run")
 def bruno_run(req: BrunoRunRequest):
     p = _resolve_user_path(req.path)
@@ -1163,6 +1171,7 @@ def bruno_run(req: BrunoRunRequest):
             folder=req.folder or None,
             stop_on_fail=req.stop_on_fail,
             timeout_seconds=req.timeout_seconds,
+            dry_run=bool(req.dry_run),
             auth_broker=broker,
             auth_profile_default=req.auth_profile,
             auth_profile_env=req.auth_profile_env or "default",
@@ -1205,17 +1214,21 @@ def bruno_run(req: BrunoRunRequest):
     except Exception:
         pass
 
-    # Save report to reports/bruno/
+    # Save report to reports/bruno/ (skip dry-run previews to avoid polluting history)
     root = _project_root()
-    reports_dir = root / "reports" / "bruno"
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    ts = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
-    safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in (report.get("collection", {}).get("name") or "collection"))[:60]
-    report_path = reports_dir / f"{ts}_{safe_name}.json"
-    try:
-        report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-        report["report_path"] = str(report_path.relative_to(root)).replace("\\", "/")
-    except Exception:
+    if not req.dry_run:
+        reports_dir = root / "reports" / "bruno"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        ts = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in (report.get("collection", {}).get("name") or "collection"))[:60]
+        report_path = reports_dir / f"{ts}_{safe_name}.json"
+    if not req.dry_run:
+        try:
+            report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+            report["report_path"] = str(report_path.relative_to(root)).replace("\\", "/")
+        except Exception:
+            report["report_path"] = None
+    else:
         report["report_path"] = None
     return report
 
