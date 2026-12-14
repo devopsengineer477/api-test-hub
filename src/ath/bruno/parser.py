@@ -90,16 +90,20 @@ def parse_bru_text(text: str) -> Dict[str, Any]:
             out.setdefault("vars_post_response", {}).update(_parse_dict_block(content))
         elif lname.startswith("body:"):
             body_type = lname.split(":", 1)[1]
-            out["body_type"] = body_type
-            if body_type in ("json", "text", "xml", "sparql", "graphql"):
-                out["body"] = _parse_text_block(content)
-            elif body_type == "graphql:vars":
+            if body_type == "graphql:vars":
+                # don't overwrite main body type
                 out["body_graphql_vars"] = _parse_text_block(content)
-            elif body_type in ("form-urlencoded", "multipart-form"):
-                out["body_form"] = _parse_dict_block(content)
-                out["body"] = out["body_form"]
+                if not out.get("body_type"):
+                    out["body_type"] = "graphql"
             else:
-                out["body"] = _parse_text_block(content)
+                out["body_type"] = body_type
+                if body_type in ("json", "text", "xml", "sparql", "graphql"):
+                    out["body"] = _parse_text_block(content)
+                elif body_type in ("form-urlencoded", "multipart-form"):
+                    out["body_form"] = _parse_dict_block(content)
+                    out["body"] = out["body_form"]
+                else:
+                    out["body"] = _parse_text_block(content)
         elif lname == "script:pre-request":
             out["scripts"]["pre_request"] = _parse_text_block(content)
         elif lname == "script:post-response":
@@ -269,12 +273,19 @@ def _merge_defaults(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str,
         merged.update(override.get(key) or {})
         out[key] = merged
     # scalar/explicit fields: override when meaningfully set
-    for key in ("auth_mode", "body_mode", "body_type", "body", "docs"):
+    for key in ("body_mode", "body_type", "body", "body_graphql_vars", "docs"):
         if override.get(key) is not None and override.get(key) != "":
             out[key] = override.get(key)
-    # auth block: override if present
-    if override.get("auth"):
-        out["auth"] = dict(override.get("auth") or {})
+    # auth: if override explicitly defines auth, use it; if it says 'inherit' (or has none), keep base
+    o_mode = (override.get("auth_mode") or "").lower()
+    o_auth = override.get("auth") or {}
+    if o_auth:
+        out["auth"] = dict(o_auth)
+        out["auth_mode"] = override.get("auth_mode") or o_auth.get("type") or base.get("auth_mode") or "inherit"
+    elif o_mode and o_mode != "inherit":
+        # explicit mode like 'none' without auth block
+        out["auth_mode"] = override.get("auth_mode")
+    # else inherit: keep base auth/auth_mode
     # request identity/meta always from override when present
     for key in ("meta", "_source_path", "_source_name", "method", "url"):
         if override.get(key) is not None:
@@ -456,6 +467,7 @@ def _normalize_request(req: Dict[str, Any], root: Path) -> Dict[str, Any]:
         "params": req.get("params") or {},
         "body": req.get("body"),
         "body_form": req.get("body_form") or {},
+        "body_graphql_vars": req.get("body_graphql_vars"),
         "auth": req.get("auth") or {},
         "vars": req.get("vars") or {},
         "vars_post_response": req.get("vars_post_response") or {},

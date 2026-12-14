@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -12,9 +14,34 @@ import httpx
 
 from ath.http.redactor import Redactor
 from .parser import load_collection, load_environment
+from .script_lite import apply_pre_request_script_lite, apply_post_response_script_lite
 
 
 _VAR_RE = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
+
+
+def _resolve_dynamic_var(key: str) -> str:
+    k = (key or "").strip()
+    kl = k.lower()
+    # {{$processEnv NAME}} / {{$dotenv NAME}}
+    m = re.match(r'^\$(?:processenv|dotenv)\s+([A-Za-z_][A-Za-z0-9_]*)$', k, re.IGNORECASE)
+    if m:
+        return os.environ.get(m.group(1), "{{" + k + "}}")
+    if kl in ("$timestamp", "$timestampms"):
+        return str(int(time.time() * 1000)) if kl == "$timestampms" else str(int(time.time()))
+    if kl in ("$isotimestamp", "$iso_timestamp", "$datetime", "$isodatetime"):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if kl in ("$guid", "$uuid", "$randomuuid"):
+        return str(uuid.uuid4())
+    if kl in ("$randomint", "$randominteger"):
+        return str(random.randint(0, 1000))
+    if kl in ("$randomboolean",):
+        return "true" if random.choice([True, False]) else "false"
+    if kl in ("$randomemail",):
+        return f"user_{uuid.uuid4().hex[:8]}@example.test"
+    # unknown dynamic var: leave as-is
+    return "{{" + k + "}}"
+
 
 
 def _resolve_vars(value: Any, variables: Dict[str, Any]) -> Any:
@@ -26,9 +53,9 @@ def _resolve_vars(value: Any, variables: Dict[str, Any]) -> Any:
             if key.startswith("process.env."):
                 env_name = key[len("process.env."):]
                 return os.environ.get(env_name, m.group(0))
-            # {{$timestamp}} / {{$guid}} / {{$randomInt}} - leave as-is for MVP
+            # Dynamic vars (common Bruno/Postman-style)
             if key.startswith("$"):
-                return m.group(0)
+                return _resolve_dynamic_var(key)
             if key in variables:
                 v = variables[key]
                 return str(v) if not isinstance(v, str) else v
@@ -180,6 +207,38 @@ def _resolve_assert_expr(expr: str, response: httpx.Response, json_body: Any) ->
     return expr
 
 
+def _extract_file_ref(value: Any) -> Optional[str]:
+    # Detect Bruno-style file reference in multipart form values.
+    if not isinstance(value, str):
+        return None
+    v = value.strip()
+    if not v:
+        return None
+    # @file(/path/to/file) or @file(path)
+    m = re.match(r'^@file\((.+)\)$', v)
+    if m:
+        return m.group(1).strip().strip('"').strip("'")
+    # @/path/to/file or @relative/path
+    if v.startswith("@") and len(v) > 1:
+        # avoid emails; treat as file ref when looks like a path
+        candidate = v[1:].strip()
+        if candidate.startswith("/") or candidate.startswith("./") or candidate.startswith("../") or candidate.startswith("~") or re.search(r'[\\/]', candidate) or re.search(r'\.[A-Za-z0-9]{1,10}$', candidate):
+            return candidate
+    return None
+
+
+def _resolve_file_path(path_str: str, collection_root: Optional[Path]) -> Optional[Path]:
+    try:
+        p = Path(path_str).expanduser()
+        if not p.is_absolute() and collection_root is not None:
+            p = (collection_root / p).resolve()
+        else:
+            p = p.resolve()
+        return p
+    except Exception:
+        return None
+
+
 def _json_path_get(data: Any, path: str) -> Any:
     # very small dot/bracket path resolver (MVP)
     cur = data
@@ -313,6 +372,7 @@ class BrunoRunner:
         environment: Optional[str] = None,
         environment_vars: Optional[Dict[str, Any]] = None,
         selected: Optional[List[str]] = None,  # rel_paths
+        folder: Optional[str] = None,  # rel_path prefix (folder filter)
         stop_on_fail: bool = False,
         timeout_seconds: Optional[float] = None,
         # Optional Auth Broker mapping (overrides Bruno auth when provided)
@@ -370,6 +430,10 @@ class BrunoRunner:
 
         # filter requests
         requests = list(collection.get("requests") or [])
+        if folder:
+            folder_norm = str(folder).replace('\\', '/').strip().strip('/')
+            if folder_norm:
+                requests = [r for r in requests if str(r.get('rel_path') or '').replace('\\','/').startswith(folder_norm + '/') or str(r.get('rel_path') or '').replace('\\','/') == folder_norm]
         if selected:
             selected_set = set(selected)
             requests = [r for r in requests if r.get("rel_path") in selected_set or r.get("name") in selected_set]
@@ -395,6 +459,7 @@ class BrunoRunner:
                 auth_broker=auth_broker,
                 auth_profile=effective_profile,
                 auth_profile_env=auth_profile_env,
+                collection_root=root,
             )
             results.append(result)
             status = result.get("status")
@@ -500,16 +565,31 @@ class BrunoRunner:
         auth_broker: Any = None,
         auth_profile: Optional[str] = None,
         auth_profile_env: str = "default",
+        collection_root: Optional[Path] = None,
     ) -> Dict[str, Any]:
         name = req.get("name")
         method = (req.get("method") or "GET").upper()
         url_raw = req.get("url") or ""
+
+        # Best-effort pre-request script-lite (no JS runtime): can set vars/headers
+        pre_script = (req.get("scripts") or {}).get("pre_request")
+        pre_lite_result = None
+        pre_lite_headers: Dict[str, str] = {}
+        if pre_script:
+            pre_lite_result = apply_pre_request_script_lite(pre_script, variables=variables)
+            for h in (pre_lite_result.get("applied_headers") or []):
+                hname = h.get("name")
+                hval = h.get("value")
+                if hname:
+                    pre_lite_headers[str(hname)] = str(hval if hval is not None else "")
+
         url = _resolve_vars(url_raw, variables)
 
-        # headers: collection + request (request overrides)
+        # headers: collection + request + pre-request-script-lite (request overrides collection; script-lite applies on top)
         headers = _merge_headers(
             _resolve_vars_in_keyed_dict(collection_headers, variables),
             _resolve_vars_in_keyed_dict(req.get("headers") or {}, variables),
+            _resolve_vars_in_keyed_dict(pre_lite_headers, variables),
         )
         params = _resolve_vars_in_keyed_dict(req.get("params") or {}, variables)
 
@@ -550,13 +630,59 @@ class BrunoRunner:
         # body
         body = req.get("body")
         body_type = req.get("body_type")
+        body_graphql_vars = req.get("body_graphql_vars")
         json_body, form_data, body_note = _parse_body(body, body_type, variables)
-        # if text/xml/graphql body (not json, not form)
         content_body = None
-        if body is not None and json_body is None and form_data is None and isinstance(body, str):
+        multipart_files = None  # list of (field, (filename, fileobj)) for httpx
+
+        bt = (body_type or "").lower()
+        if bt in ("graphql", "graphql:vars"):
+            # Build GraphQL JSON envelope {query, variables}
+            query_text = _resolve_vars(body, variables) if isinstance(body, str) else (body or "")
+            gql_payload: Dict[str, Any] = {"query": query_text if isinstance(query_text, str) else str(query_text or "")}
+            if body_graphql_vars:
+                vars_text = _resolve_vars(body_graphql_vars, variables) if isinstance(body_graphql_vars, str) else body_graphql_vars
+                if isinstance(vars_text, str):
+                    try:
+                        gql_payload["variables"] = json.loads(vars_text)
+                    except Exception:
+                        # send as raw string if not JSON
+                        body_note = (body_note + "; " if body_note else "") + "GraphQL variables were not valid JSON; sent as raw string."
+                        gql_payload["variables"] = vars_text
+                elif isinstance(vars_text, dict):
+                    gql_payload["variables"] = vars_text
+            json_body = gql_payload
+            form_data = None
+            content_body = None
+        elif bt == "multipart-form" and isinstance(req.get("body_form") or body, dict):
+            # multipart with possible file references (@path or @file(path))
+            src = req.get("body_form") or (body if isinstance(body, dict) else {})
+            data_fields: Dict[str, str] = {}
+            file_fields = []
+            for k, v in (src or {}).items():
+                if k.startswith("~"):
+                    continue
+                key = _resolve_vars(str(k), variables)
+                val = _resolve_vars(str(v), variables)
+                file_path = _extract_file_ref(val)
+                if file_path:
+                    resolved_path = _resolve_file_path(file_path, collection_root)
+                    if resolved_path and resolved_path.exists() and resolved_path.is_file():
+                        fh = open(resolved_path, "rb")
+                        file_fields.append((key, (resolved_path.name, fh)))
+                    else:
+                        # keep as data field but note
+                        data_fields[key] = val
+                        body_note = (body_note + "; " if body_note else "") + f"Multipart file not found for '{key}': {file_path}"
+                else:
+                    data_fields[key] = val
+            form_data = data_fields if data_fields else None
+            multipart_files = file_fields if file_fields else None
+            json_body = None
+        elif body is not None and json_body is None and form_data is None and isinstance(body, str):
             resolved = _resolve_vars(body, variables)
             # if parser said json but parse failed, body_note set; send as content
-            if (body_type or "").lower() == "json":
+            if bt == "json":
                 # try parse
                 try:
                     json_body = json.loads(resolved)
@@ -571,10 +697,24 @@ class BrunoRunner:
             notes.append(auth_note)
         if body_note:
             notes.append(body_note)
-        if req.get("has_scripts"):
-            notes.append("Pre/post scripts present but not executed in MVP.")
-        if req.get("has_tests"):
-            notes.append("Bruno 'tests' script present but not executed in MVP.")
+        if pre_lite_result:
+            av = pre_lite_result.get("applied_vars") or []
+            ah = pre_lite_result.get("applied_headers") or []
+            un = pre_lite_result.get("unsupported_count") or 0
+            if av or ah:
+                parts = []
+                if av:
+                    parts.append(f"vars:{len(av)}")
+                if ah:
+                    parts.append(f"headers:{len(ah)}")
+                notes.append("Pre-request script-lite applied (" + ", ".join(parts) + "). No JS runtime.")
+            if un:
+                notes.append(f"Pre-request script-lite: {un} unsupported line(s) not executed.")
+            if not av and not ah and not un:
+                # had a script block but nothing recognized
+                notes.append("Pre-request script present but not executed (no JS runtime); no supported script-lite patterns found.")
+        elif (req.get("scripts") or {}).get("pre_request"):
+            notes.append("Pre-request script present but not executed in MVP.")
         if req.get("has_assertions"):
             notes.append("Bru assertions evaluated (MVP).")
 
@@ -611,7 +751,11 @@ class BrunoRunner:
                 req_kwargs["cookies"] = cookies
             if httpx_auth:
                 req_kwargs["auth"] = tuple(httpx_auth)
-            if form_data is not None:
+            if multipart_files is not None:
+                if form_data is not None:
+                    req_kwargs["data"] = form_data
+                req_kwargs["files"] = multipart_files
+            elif form_data is not None:
                 req_kwargs["data"] = form_data
             elif json_body is not None:
                 req_kwargs["json"] = json_body
@@ -619,10 +763,10 @@ class BrunoRunner:
                 req_kwargs["content"] = content_body.encode("utf-8") if isinstance(content_body, str) else content_body
                 # set content-type if not present
                 if "content-type" not in {k.lower() for k in headers}:
-                    bt = (body_type or "").lower()
-                    if bt == "xml":
+                    bt2 = (body_type or "").lower()
+                    if bt2 == "xml":
                         headers["Content-Type"] = "application/xml"
-                    elif bt == "graphql":
+                    elif bt2 == "graphql":
                         headers["Content-Type"] = "application/json"
                     else:
                         headers.setdefault("Content-Type", "text/plain")
@@ -662,10 +806,71 @@ class BrunoRunner:
                     if vv is not None:
                         variables[vk] = vv
 
+            # Best-effort post-response script-lite (no JS runtime)
+            post_script = (req.get("scripts") or {}).get("post_response")
+            post_lite_result = None
+            if post_script:
+                post_lite_result = apply_post_response_script_lite(post_script, variables=variables, resp=resp, resp_json=resp_json)
+                for k, v in (post_lite_result.get("extracted_vars") or {}).items():
+                    extracted_vars[k] = v
+                    if v is not None:
+                        variables[k] = v
+
+            # Best-effort tests-block script-lite (no JS runtime) - parse simple expect() checks
+            tests_script = req.get("tests")
+            tests_lite_result = None
+            if tests_script:
+                tests_lite_result = apply_post_response_script_lite(tests_script, variables=variables, resp=resp, resp_json=resp_json)
+                for k, v in (tests_lite_result.get("extracted_vars") or {}).items():
+                    extracted_vars[k] = v
+                    if v is not None:
+                        variables[k] = v
+
             # evaluate assertions if present
             assertion_results = []
             if req.get("assertions"):
                 assertion_results = _eval_simple_assertions(req.get("assertions") or [], resp, resp_json)
+
+            # append script-lite test results (from post-response script and tests block)
+            script_lite_tests = []
+            for lr in (post_lite_result, tests_lite_result):
+                if lr:
+                    script_lite_tests.extend(lr.get("tests") or [])
+            if script_lite_tests:
+                assertion_results.extend(script_lite_tests)
+
+            # notes for script-lite
+            if post_lite_result:
+                av = post_lite_result.get("applied_vars") or []
+                tr = post_lite_result.get("tests") or []
+                un = post_lite_result.get("unsupported_count") or 0
+                parts = []
+                if av: parts.append(f"vars:{len(av)}")
+                if tr: parts.append(f"tests:{len(tr)}")
+                if parts:
+                    notes.append("Post-response script-lite applied (" + ", ".join(parts) + "). No JS runtime.")
+                if un:
+                    notes.append(f"Post-response script-lite: {un} unsupported line(s) not executed.")
+                if not parts and not un:
+                    notes.append("Post-response script present but not executed (no JS runtime); no supported script-lite patterns found.")
+            elif req.get("has_scripts") and (req.get("scripts") or {}).get("post_response"):
+                notes.append("Post-response script present but not executed in MVP.")
+
+            if tests_lite_result:
+                av = tests_lite_result.get("applied_vars") or []
+                tr = tests_lite_result.get("tests") or []
+                un = tests_lite_result.get("unsupported_count") or 0
+                parts = []
+                if av: parts.append(f"vars:{len(av)}")
+                if tr: parts.append(f"tests:{len(tr)}")
+                if parts:
+                    notes.append("Tests script-lite applied (" + ", ".join(parts) + "). No JS runtime.")
+                if un:
+                    notes.append(f"Tests script-lite: {un} unsupported line(s) not executed.")
+                if not parts and not un:
+                    notes.append("Bruno 'tests' script present but not executed (no JS runtime); no supported script-lite patterns found.")
+            elif req.get("has_tests"):
+                notes.append("Bruno 'tests' script present but not executed in MVP.")
 
             # determine pass/fail
             passed = 200 <= resp.status_code < 400
@@ -709,5 +914,15 @@ class BrunoRunner:
             result["duration_ms"] = round((time.time() - started) * 1000, 2)
             result["status"] = "error"
             result["error"] = f"{e.__class__.__name__}: {e}"
+        finally:
+            for _fentry in (multipart_files or []):
+                try:
+                    fv = _fentry[1] if isinstance(_fentry, (list, tuple)) and len(_fentry) > 1 else None
+                    if isinstance(fv, tuple) and len(fv) >= 2 and hasattr(fv[1], "close"):
+                        fv[1].close()
+                    elif hasattr(fv, "close"):
+                        fv.close()
+                except Exception:
+                    pass
 
         return result

@@ -26,7 +26,9 @@ src/ath/
   contracts/            # Module 3: OpenAPI registry/validator/diff/generator
   ai/                   # Module 4: triage/coverage/drafting/retrieval/redaction gate/providers
   data/                 # Module 5: test data factory/graph/masking/seeding
-  reporting/            # Module 6: metrics aggregation/dashboard/impact analysis
+  reporting/            # Module 6: quality dashboard/metrics aggregation/impact analysis
+  bruno/                # Bruno collection runner (MVP): parse .bru + run + map to Auth Broker
+  ui/                   # Web UI: FastAPI backend + static React SPA
 examples/               # runnable demos (mock-server based, no real creds)
 tests/                  # pytest suite
 reports/                # generated run artifacts (redacted) / dashboards
@@ -41,6 +43,8 @@ reports/                # generated run artifacts (redacted) / dashboards
 - **Module 4 — AI Test Copilot (`ath.ai`)**: deterministic grounded triage/coverage/diff-test-ideas/Q&A; optional LLM enrichment behind a redaction gate; review-gated outputs.
 - **Module 5 — Test Data Factory (`ath.data`)**: seeded deterministic data, cross-component entity graph, schema-aware payloads, PII masking/anonymization, seed/teardown helpers.
 - **Module 6 — Quality Dashboard (`ath.reporting`)**: aggregates flow reports into pass/fail/flake/MTTR/contract-violation metrics; PR impact (changed service/spec -> impacted flows); HTML/JSON/MD export.
+- **Bruno runner (`ath.bruno`, MVP)**: loads Bruno collections/environments (`.bru`), runs requests sequentially with variable resolution, simple assertions, post-response var extraction, redacted reports, and optional Auth Broker profile mapping. Bruno JS scripts/tests are detected but not executed.
+- **Web UI (`ath.ui`)**: FastAPI backend + React SPA for managing/running modules; serves prebuilt static bundle from `src/ath/ui/static/`.
 
 ## 3) Non-negotiable guardrails
 

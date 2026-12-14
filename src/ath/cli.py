@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 from .auth.broker import AuthBroker
@@ -552,6 +553,11 @@ def cmd_data_generate(args: argparse.Namespace) -> int:
     from .data.factory import TestDataFactory
     from .contracts.openapi import load_spec
     factory = TestDataFactory(seed=args.seed)
+    if getattr(args, "schema", None):
+        schema = json.loads(Path(args.schema).read_text(encoding="utf-8"))
+        payload = factory.from_schema(schema)
+        _print_json({"payload": payload, "source": {"schema": args.schema}})
+        return 0
     if args.spec:
         spec = load_spec(args.spec)
         payload = factory.from_openapi_request(
@@ -637,6 +643,190 @@ def cmd_report_impact(args: argparse.Namespace) -> int:
         result = analyzer.build_service_flow_map()
     _print_json(result)
     return 0
+
+
+def cmd_bruno_load(args: argparse.Namespace) -> int:
+    from .bruno.parser import load_collection
+    coll = load_collection(args.path)
+    # keep output safe/compact
+    out = {
+        "ok": True,
+        "name": coll.get("name"),
+        "path": coll.get("path"),
+        "environments": [e.get("name") for e in (coll.get("environments") or [])],
+        "requests": [
+            {
+                "name": r.get("name"),
+                "method": r.get("method"),
+                "url": r.get("url"),
+                "rel_path": r.get("rel_path"),
+                "seq": r.get("seq"),
+                "auth_mode": r.get("auth_mode"),
+                "has_assertions": r.get("has_assertions"),
+                "has_scripts": r.get("has_scripts"),
+                "has_tests": r.get("has_tests"),
+            }
+            for r in (coll.get("requests") or [])
+        ],
+        "warnings": coll.get("warnings") or [],
+    }
+    _print_json(out)
+    return 0
+
+
+def _load_bruno_mapping_preset(name: str, config_path: str = "config/bruno_mappings.json") -> dict:
+    p = Path(config_path)
+    if not p.is_absolute():
+        p = (Path(os.getcwd()) / p).resolve()
+    if not p.exists():
+        raise ValueError(f"Bruno mapping presets file not found: {p}")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    presets = (data or {}).get("presets") or {}
+    preset = presets.get(name)
+    if not preset:
+        raise ValueError(f"Bruno mapping preset not found: {name}")
+    return preset
+
+
+def cmd_bruno_presets_list(args: argparse.Namespace) -> int:
+    config_path = args.config
+    p = Path(config_path)
+    if not p.is_absolute():
+        p = (Path(os.getcwd()) / p).resolve()
+    if not p.exists():
+        _print_json({"ok": True, "presets": [], "count": 0, "config": str(p), "note": "No presets file yet"})
+        return 0
+    data = json.loads(p.read_text(encoding="utf-8"))
+    presets = []
+    for name, preset in ((data or {}).get("presets") or {}).items():
+        if isinstance(preset, dict):
+            presets.append({"name": name, **{k: v for k, v in preset.items() if k != "name"}})
+    presets.sort(key=lambda x: (x.get("name") or "").lower())
+    _print_json({"ok": True, "presets": presets, "count": len(presets), "config": str(p)})
+    return 0
+
+
+def cmd_bruno_run(args: argparse.Namespace) -> int:
+    from .bruno.runner import BrunoRunner
+    from .bruno.parser import load_collection
+    from .http.redactor import Redactor
+
+    # Load mapping preset (CLI flags override preset values)
+    preset = {}
+    if getattr(args, "mapping_preset", None):
+        preset = _load_bruno_mapping_preset(args.mapping_preset, getattr(args, "mappings_config", "config/bruno_mappings.json"))
+
+    extra_vars: dict = {}
+    # preset extra vars not stored currently; only explicit --var overrides
+    for item in (args.var or []):
+        if "=" not in item:
+            print(json.dumps({"ok": False, "error": f"Invalid --var '{item}' (expected KEY=VALUE)"}), file=sys.stderr)
+            return 2
+        k, v = item.split("=", 1)
+        extra_vars[k] = v
+
+    request_auth_profiles: dict = {}
+    # preset mappings first, then CLI overrides
+    for k, v in (preset.get("request_auth_profiles") or {}).items():
+        if k and v:
+            request_auth_profiles[str(k)] = str(v)
+    for item in (args.request_auth_profile or []):
+        if "=" not in item:
+            print(json.dumps({"ok": False, "error": f"Invalid --request-auth-profile '{item}' (expected REL_PATH_OR_NAME=PROFILE)"}), file=sys.stderr)
+            return 2
+        k, v = item.split("=", 1)
+        request_auth_profiles[k.strip()] = v.strip()
+
+    auth_profile_default = args.auth_profile or preset.get("auth_profile") or None
+    auth_profile_env = args.auth_profile_env or "default"
+    if preset and args.auth_profile_env == "default" and preset.get("auth_profile_env"):
+        auth_profile_env = preset.get("auth_profile_env")
+    env_name = args.env or preset.get("environment") or None
+
+    auth_broker = None
+    if auth_profile_default or request_auth_profiles:
+        from .auth.broker import AuthBroker
+        auth_broker = AuthBroker.from_config(args.auth_config)
+
+    # load to validate path early and give friendly errors
+    coll = load_collection(args.path)
+    selected = args.select or None
+
+    runner = BrunoRunner(redactor=Redactor(), timeout_seconds=args.timeout)
+    report = runner.run_collection(
+        args.path,
+        environment=env_name,
+        environment_vars=extra_vars or None,
+        selected=selected,
+        folder=getattr(args, "folder", None),
+        stop_on_fail=args.stop_on_fail,
+        timeout_seconds=args.timeout,
+        auth_broker=auth_broker,
+        auth_profile_default=auth_profile_default,
+        auth_profile_env=auth_profile_env,
+        request_auth_profiles=request_auth_profiles or None,
+    )
+
+    # Save report
+    out_path = args.out
+    if not out_path:
+        # default save location
+        out_dir = Path(args.report_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in (coll.get("name") or "bruno"))
+        out_path = str(out_dir / f"{safe_name}_{ts}.json")
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(out_path).write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    report["report_path"] = out_path
+
+    # Optional exports
+    exports = {}
+    if getattr(args, "junit_out", None) or getattr(args, "html_out", None) or getattr(args, "md_out", None):
+        from .bruno.report import to_junit_xml, to_html, to_markdown
+        if getattr(args, "junit_out", None):
+            p = Path(args.junit_out)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(to_junit_xml(report), encoding="utf-8")
+            exports["junit"] = str(p)
+        if getattr(args, "html_out", None):
+            p = Path(args.html_out)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(to_html(report), encoding="utf-8")
+            exports["html"] = str(p)
+        if getattr(args, "md_out", None):
+            p = Path(args.md_out)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(to_markdown(report), encoding="utf-8")
+            exports["markdown"] = str(p)
+        report["exports"] = exports
+
+    if args.format == "summary":
+        lines = []
+        coll_name = report.get('collection')
+        if isinstance(coll_name, dict):
+            coll_name = coll_name.get('name') or coll_name.get('path')
+        lines.append(f"Collection: {coll_name}")
+        lines.append(f"Status: {'PASS' if report.get('ok') else 'FAIL'}")
+        c = report.get('counts') or {}
+        lines.append(f"Requests: {c.get('passed',0)}/{c.get('total',0)} passed, {c.get('failed',0)} failed, {c.get('error',0)} errors, {c.get('skipped',0)} skipped")
+        lines.append(f"Report: {out_path}")
+        for k, v in (report.get('exports') or {}).items():
+            lines.append(f"{k.capitalize()} report: {v}")
+        for r in report.get("results") or []:
+            mark = "PASS" if r.get("status") == "passed" else ("SKIP" if r.get("status") == "skipped" else "FAIL")
+            code = r.get('http_status') or r.get('status_code') or r.get('status')
+            auth_src = r.get('auth_source')
+            profile = r.get('auth_profile')
+            extra = f"  [{auth_src}{':' + profile if profile else ''}]" if auth_src and (auth_src != 'bruno' or profile) else ''
+            lines.append(f"  [{mark}] {r.get('method')} {r.get('name')} ({code}){extra}")
+            if r.get('error'):
+                lines.append(f"        error: {r['error']}")
+        print("\n".join(lines))
+    else:
+        _print_json(report)
+
+    return 0 if report.get("ok") else 1
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
@@ -804,8 +994,9 @@ def build_parser() -> argparse.ArgumentParser:
     data = sub.add_parser("data", help="Test data factory commands")
     data_sub = data.add_subparsers(dest="data_command", required=True)
 
-    dgen = data_sub.add_parser("generate", help="Generate test data (from OpenAPI or sample cross-component set)")
+    dgen = data_sub.add_parser("generate", help="Generate test data (from OpenAPI, JSON schema, or sample cross-component set)")
     dgen.add_argument("--spec", default=None, help="OpenAPI spec path")
+    dgen.add_argument("--schema", default=None, help="JSON schema file path (generate from schema)")
     dgen.add_argument("--operation-id", default=None)
     dgen.add_argument("--method", default=None)
     dgen.add_argument("--path", default=None)
@@ -838,6 +1029,41 @@ def build_parser() -> argparse.ArgumentParser:
     impact.add_argument("--flows", default="flows")
     impact.add_argument("--contracts", default="contracts")
     impact.set_defaults(func=cmd_report_impact)
+
+    # --- bruno ---
+    bruno = sub.add_parser("bruno", help="Bruno collection runner (MVP)")
+    bruno_sub = bruno.add_subparsers(dest="bruno_command", required=True)
+
+    bload = bruno_sub.add_parser("load", help="Load and inspect a Bruno collection or .bru file")
+    bload.add_argument("path", help="Path to Bruno collection folder or .bru file")
+    bload.set_defaults(func=cmd_bruno_load)
+
+    brun = bruno_sub.add_parser("run", help="Run a Bruno collection (sequential)")
+    brun.add_argument("path", help="Path to Bruno collection folder or .bru file")
+    brun.add_argument("--env", default=None, help="Environment name (from collection environments) or path")
+    brun.add_argument("--var", action="append", help="Runtime variable override KEY=VALUE (repeatable)")
+    brun.add_argument("--select", action="append", help="Request rel_path or name to run (repeatable). Default: all")
+    brun.add_argument("--folder", default=None, help="Run only requests under this folder/prefix (rel_path prefix)")
+    brun.add_argument("--timeout", type=float, default=30.0, help="Per-request timeout seconds")
+    brun.add_argument("--stop-on-fail", action="store_true", help="Stop after first failed/errored request")
+    brun.add_argument("--auth-config", default="config/auth.yaml", help="Auth broker config (used when mapping profiles)")
+    brun.add_argument("--auth-profile", default=None, help="Default Auth Broker profile to use for requests (overrides Bruno auth)")
+    brun.add_argument("--auth-profile-env", default="default", help="Auth Broker environment for mapped profiles")
+    brun.add_argument("--request-auth-profile", action="append", help="Per-request mapping REL_PATH_OR_NAME=PROFILE (repeatable)")
+    brun.add_argument("--mapping-preset", default=None, help="Name of a saved Bruno mapping preset (config/bruno_mappings.json)")
+    brun.add_argument("--mappings-config", default="config/bruno_mappings.json", help="Path to Bruno mapping presets JSON")
+    brun.add_argument("--report-dir", default="reports/bruno", help="Directory for run reports")
+    brun.add_argument("--out", default=None, help="Write JSON report to this path")
+    brun.add_argument("--junit-out", default=None, help="Write JUnit XML report to this path")
+    brun.add_argument("--html-out", default=None, help="Write HTML report to this path")
+    brun.add_argument("--md-out", default=None, help="Write Markdown report to this path")
+    brun.add_argument("--format", choices=["json", "summary"], default="summary", help="Console output format")
+    brun.set_defaults(func=cmd_bruno_run)
+
+    bpresets = bruno_sub.add_parser("presets", help="List saved Bruno→Auth Broker mapping presets")
+    bpresets.add_argument("action", nargs="?", default="list", choices=["list"], help="Action (default: list)")
+    bpresets.add_argument("--config", default="config/bruno_mappings.json", help="Path to Bruno mapping presets JSON")
+    bpresets.set_defaults(func=cmd_bruno_presets_list)
 
     # --- ui ---
     ui = sub.add_parser("ui", help="Start the web UI server")

@@ -10,9 +10,9 @@ from typing import Any, Dict, List, Optional
 import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ath.auth.broker import AuthBroker
 from ath.auth.adapters import ADAPTER_REGISTRY
@@ -171,8 +171,17 @@ class ContractValidateRequest(BaseModel):
 
 
 class ContractDiffRequest(BaseModel):
-    old_spec_path: str
-    new_spec_path: str
+    old_spec_path: str = ""
+    new_spec_path: str = ""
+    # backward/compat aliases
+    old_path: str = ""
+    new_path: str = ""
+
+    def resolved_old(self) -> str:
+        return self.old_spec_path or self.old_path
+
+    def resolved_new(self) -> str:
+        return self.new_spec_path or self.new_path
 
 
 class ContractGenerateRequest(BaseModel):
@@ -190,6 +199,17 @@ class DataGenerateRequest(BaseModel):
     path: Optional[str] = None
     seed: int = 42
     overrides: Dict[str, Any] = Field(default_factory=dict)
+    # Optional: generate from inline JSON schema (no spec file needed)
+    json_schema: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compat_schema_alias(cls, data):
+        # Accept legacy 'schema' key (avoids BaseModel.schema attribute shadowing)
+        if isinstance(data, dict) and "schema" in data and "json_schema" not in data:
+            data = dict(data)
+            data["json_schema"] = data.pop("schema")
+        return data
 
 
 class DataMaskRequest(BaseModel):
@@ -216,8 +236,16 @@ class AIAskRequest(BaseModel):
 
 
 class AIDraftFromDiffRequest(BaseModel):
-    old_spec_path: str
-    new_spec_path: str
+    old_spec_path: str = ""
+    new_spec_path: str = ""
+    old_path: str = ""
+    new_path: str = ""
+
+    def resolved_old(self) -> str:
+        return self.old_spec_path or self.old_path
+
+    def resolved_new(self) -> str:
+        return self.new_spec_path or self.new_path
 
 
 class BrunoLoadRequest(BaseModel):
@@ -229,6 +257,7 @@ class BrunoRunRequest(BaseModel):
     environment: Optional[str] = None
     environment_vars: Dict[str, Any] = Field(default_factory=dict)
     selected: Optional[List[str]] = None
+    folder: Optional[str] = None  # run only requests under this rel_path prefix
     stop_on_fail: bool = False
     timeout_seconds: float = 30.0
     # Optional Auth Broker mapping (MVP): override Bruno auth with hub auth profile(s)
@@ -539,8 +568,12 @@ def contract_validate(req: ContractValidateRequest):
 @app.post("/api/contracts/diff")
 def contract_diff(req: ContractDiffRequest):
     root = _project_root()
-    old = load_spec(str(_safe_path(root, req.old_spec_path)))
-    new = load_spec(str(_safe_path(root, req.new_spec_path)))
+    old_path = req.resolved_old()
+    new_path = req.resolved_new()
+    if not old_path or not new_path:
+        raise HTTPException(status_code=400, detail="Both old_spec_path and new_spec_path (or old_path/new_path) are required")
+    old = load_spec(str(_safe_path(root, old_path)))
+    new = load_spec(str(_safe_path(root, new_path)))
     report = diff_openapi(old, new)
     return {"ok": True, "report": report.to_dict(), "markdown": report.to_markdown()}
 
@@ -571,6 +604,9 @@ def contract_generate(req: ContractGenerateRequest):
 def data_generate(req: DataGenerateRequest):
     root = _project_root()
     factory = TestDataFactory(seed=req.seed)
+    if req.json_schema:
+        payload = factory.from_schema(req.json_schema, overrides=req.overrides or None)
+        return {"ok": True, "payload": payload, "source": "json_schema"}
     if req.spec_path:
         spec = load_spec(str(_safe_path(root, req.spec_path)))
         payload = factory.from_openapi_request(
@@ -580,7 +616,7 @@ def data_generate(req: DataGenerateRequest):
             path=req.path,
             overrides=req.overrides or None,
         )
-        return {"ok": True, "payload": payload}
+        return {"ok": True, "payload": payload, "source": "openapi"}
 
     customer = factory.build_customer()
     order = factory.build_order()
@@ -590,6 +626,7 @@ def data_generate(req: DataGenerateRequest):
         "ok": True,
         "payload": {"customer": customer, "order": order, "invoice": invoice, "payment": payment},
         "graph": factory.snapshot(),
+        "source": "sample",
     }
 
 
@@ -755,8 +792,12 @@ def ai_ask(req: AIAskRequest):
 @app.post("/api/ai/draft-from-diff")
 def ai_draft_from_diff(req: AIDraftFromDiffRequest):
     root = _project_root()
+    old_path = req.resolved_old()
+    new_path = req.resolved_new()
+    if not old_path or not new_path:
+        raise HTTPException(status_code=400, detail="Both old_spec_path and new_spec_path (or old_path/new_path) are required")
     copilot = _get_copilot()
-    result = copilot.draft_tests_from_diff(str(_safe_path(root, req.old_spec_path)), str(_safe_path(root, req.new_spec_path)))
+    result = copilot.draft_tests_from_diff(str(_safe_path(root, old_path)), str(_safe_path(root, new_path)))
     return {"ok": True, "result": result}
 
 
@@ -892,6 +933,200 @@ def _redact_collection_for_ui(collection: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _bruno_mappings_path() -> Path:
+    return _project_root() / "config" / "bruno_mappings.json"
+
+
+def _load_bruno_mappings() -> Dict[str, Any]:
+    p = _bruno_mappings_path()
+    if not p.exists():
+        return {"version": 1, "presets": {}}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"version": 1, "presets": {}}
+        data.setdefault("version", 1)
+        if not isinstance(data.get("presets"), dict):
+            data["presets"] = {}
+        return data
+    except Exception:
+        return {"version": 1, "presets": {}}
+
+
+def _save_bruno_mappings(data: Dict[str, Any]) -> None:
+    p = _bruno_mappings_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _sanitize_preset_name(name: str) -> str:
+    name = (name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Preset name is required")
+    if len(name) > 80:
+        raise HTTPException(status_code=400, detail="Preset name too long (max 80 chars)")
+    # allow letters/numbers/space/._-
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9 _.\-]+", name):
+        raise HTTPException(status_code=400, detail="Preset name may contain only letters, numbers, space, dot, underscore, and hyphen")
+    return name
+
+
+class BrunoMappingPresetRequest(BaseModel):
+    name: str
+    collection_path: Optional[str] = None
+    environment: Optional[str] = None
+    auth_profile: Optional[str] = None
+    auth_profile_env: str = "default"
+    request_auth_profiles: Dict[str, str] = Field(default_factory=dict)
+
+
+@app.get("/api/bruno/mapping-presets")
+def bruno_mapping_presets():
+    data = _load_bruno_mappings()
+    presets = []
+    for name, p in (data.get("presets") or {}).items():
+        if not isinstance(p, dict):
+            continue
+        presets.append({
+            "name": name,
+            "collection_path": p.get("collection_path"),
+            "environment": p.get("environment"),
+            "auth_profile": p.get("auth_profile"),
+            "auth_profile_env": p.get("auth_profile_env", "default"),
+            "request_auth_profiles": p.get("request_auth_profiles") or {},
+            "updated_at": p.get("updated_at"),
+        })
+    presets.sort(key=lambda x: (x.get("name") or "").lower())
+    return {"ok": True, "presets": presets, "count": len(presets)}
+
+
+@app.post("/api/bruno/mapping-presets")
+def bruno_save_mapping_preset(req: BrunoMappingPresetRequest):
+    name = _sanitize_preset_name(req.name)
+    data = _load_bruno_mappings()
+    presets = data.setdefault("presets", {})
+    # store only safe mapping metadata (no secrets)
+    clean_map = {}
+    for k, v in (req.request_auth_profiles or {}).items():
+        if not k or not isinstance(k, str):
+            continue
+        if v is None:
+            continue
+        vs = str(v).strip()
+        if not vs:
+            continue
+        clean_map[k] = vs
+    presets[name] = {
+        "name": name,
+        "collection_path": (req.collection_path or "").strip() or None,
+        "environment": (req.environment or "").strip() or None,
+        "auth_profile": (req.auth_profile or "").strip() or None,
+        "auth_profile_env": (req.auth_profile_env or "default").strip() or "default",
+        "request_auth_profiles": clean_map,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    _save_bruno_mappings(data)
+    return {"ok": True, "preset": presets[name], "path": str(_bruno_mappings_path().relative_to(_project_root())).replace("\\", "/")}
+
+
+@app.delete("/api/bruno/mapping-presets")
+def bruno_delete_mapping_preset(name: str):
+    name = _sanitize_preset_name(name)
+    data = _load_bruno_mappings()
+    presets = data.setdefault("presets", {})
+    if name not in presets:
+        raise HTTPException(status_code=404, detail=f"Preset not found: {name}")
+    del presets[name]
+    _save_bruno_mappings(data)
+    return {"ok": True, "deleted": name}
+
+
+@app.get("/api/bruno/mapping-preset")
+def bruno_get_mapping_preset(name: str):
+    name = _sanitize_preset_name(name)
+    data = _load_bruno_mappings()
+    preset = (data.get("presets") or {}).get(name)
+    if not preset:
+        raise HTTPException(status_code=404, detail=f"Preset not found: {name}")
+    return {"ok": True, "preset": preset}
+
+
+@app.get("/api/bruno/reports")
+def bruno_reports(limit: int = 50):
+    root = _project_root()
+    reports_dir = root / "reports" / "bruno"
+    items = []
+    if reports_dir.exists():
+        for p in sorted(reports_dir.glob("*.json"), key=lambda x: x.stat().st_mtime, reverse=True)[: max(0, min(limit, 200))]:
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            coll = data.get("collection")
+            coll_name = (coll.get("name") if isinstance(coll, dict) else coll) or p.stem
+            env = data.get("environment")
+            env_name = (env.get("name") if isinstance(env, dict) else env)
+            items.append({
+                "name": coll_name,
+                "path": str(p.relative_to(root)).replace("\\", "/"),
+                "started_at": data.get("started_at"),
+                "duration_ms": data.get("duration_ms"),
+                "ok": data.get("ok"),
+                "counts": data.get("counts") or {},
+                "environment": env_name,
+            })
+    return {"ok": True, "reports": items, "count": len(items)}
+
+
+@app.get("/api/bruno/report")
+def bruno_report(path: str):
+    root = _project_root()
+    p = _safe_path(root, path)
+    # constrain to reports/bruno for safety
+    try:
+        p.resolve().relative_to((root / "reports" / "bruno").resolve())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Bruno report path must be under reports/bruno/")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    return {"ok": True, "report": data, "path": path}
+
+
+@app.get("/api/bruno/report/export")
+def bruno_report_export(path: str, format: str = "html"):
+    root = _project_root()
+    p = _safe_path(root, path)
+    try:
+        p.resolve().relative_to((root / "reports" / "bruno").resolve())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Bruno report path must be under reports/bruno/")
+    report = json.loads(p.read_text(encoding="utf-8"))
+
+    from ath.bruno.report import to_junit_xml, to_html, to_markdown
+    fmt = (format or "html").lower().strip()
+    if fmt in ("junit", "xml"):
+        content = to_junit_xml(report)
+        media_type = "application/xml"
+        ext = "junit.xml"
+    elif fmt in ("md", "markdown"):
+        content = to_markdown(report)
+        media_type = "text/markdown; charset=utf-8"
+        ext = "md"
+    elif fmt in ("html",):
+        content = to_html(report)
+        media_type = "text/html; charset=utf-8"
+        ext = "html"
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported format. Use junit, html, or md.")
+
+    filename = p.stem + f".{ext}"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @app.post("/api/bruno/load")
 def bruno_load(req: BrunoLoadRequest):
     p = _resolve_user_path(req.path)
@@ -925,6 +1160,7 @@ def bruno_run(req: BrunoRunRequest):
             environment=req.environment,
             environment_vars=req.environment_vars or None,
             selected=req.selected or None,
+            folder=req.folder or None,
             stop_on_fail=req.stop_on_fail,
             timeout_seconds=req.timeout_seconds,
             auth_broker=broker,

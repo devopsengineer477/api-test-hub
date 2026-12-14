@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "presets": {
+    "demo-billing": {
+      "name": "demo-billing",
+      "collection_path": "examples/bruno-hub-api",
+      "environment": "local",
+      "auth_profile": "billing_api",
+      "auth_profile_env": "default",
+      "request_auth_profiles": {
+        "01-health.bru": "billing_api"
+      },
+      "updated_at": "2026-12-13T16:26:35Z"
+    }
+  }
+}

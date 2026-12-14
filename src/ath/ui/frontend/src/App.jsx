@@ -19,6 +19,12 @@ const api = {
     if (!res.ok || data.ok === false) throw new Error(data.error || data.detail || `Request failed (${res.status})`)
     return data
   },
+  async delete(path) {
+    const res = await fetch(path, { method: 'DELETE' })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || data.ok === false) throw new Error(data.error || data.detail || `Request failed (${res.status})`)
+    return data
+  },
 }
 
 function Badge({ kind, children }) {
@@ -643,6 +649,33 @@ function BrunoPage() {
   const [authProfileDefault, setAuthProfileDefault] = useState('') // '' = use Bruno auth
   const [authProfileEnv, setAuthProfileEnv] = useState('default')
   const [requestAuthProfiles, setRequestAuthProfiles] = useState({}) // key -> profile
+  // Run history
+  const [brunoReports, setBrunoReports] = useState([])
+  const [reportsLoading, setReportsLoading] = useState(false)
+  // Mapping presets
+  const [mappingPresets, setMappingPresets] = useState([])
+  const [presetName, setPresetName] = useState('')
+  const [selectedPreset, setSelectedPreset] = useState('')
+  const [presetBusy, setPresetBusy] = useState(false)
+  // UI filters
+  const [filterText, setFilterText] = useState('')
+  const [folderFilter, setFolderFilter] = useState('')
+
+  const loadBrunoReports = async () => {
+    setReportsLoading(true)
+    try {
+      const r = await api.get('/api/bruno/reports?limit=20')
+      setBrunoReports(r.reports || [])
+    } catch (e) { /* ignore */ }
+    finally { setReportsLoading(false) }
+  }
+
+  const loadMappingPresets = async () => {
+    try {
+      const r = await api.get('/api/bruno/mapping-presets')
+      setMappingPresets(r.presets || [])
+    } catch (e) { /* ignore */ }
+  }
 
   useEffect(() => {
     (async () => {
@@ -651,6 +684,8 @@ function BrunoPage() {
         setAuthProfiles(r.profiles || [])
       } catch (e) { /* ignore */ }
     })()
+    loadBrunoReports()
+    loadMappingPresets()
   }, [])
 
   const loadCollection = async () => {
@@ -664,6 +699,8 @@ function BrunoPage() {
       reqs.forEach(req => { sel[req.rel_path || req.name] = true })
       setSelected(sel)
       setSelectAll(true)
+      setFolderFilter('')
+      setFilterText('')
       // default env
       const envs = r.collection?.environments || []
       if (envs.length && !envName) setEnvName(envs[0].name)
@@ -692,7 +729,59 @@ function BrunoPage() {
     setSelectAll(nextVal)
   }
 
-  const run = async () => {
+  const saveMappingPreset = async () => {
+    const name = presetName.trim()
+    if (!name) { setErr('Enter a preset name to save.'); return }
+    setPresetBusy(true); setErr(null); setMsg(null)
+    try {
+      const payload = {
+        name,
+        collection_path: collectionPath.trim() || undefined,
+        environment: envName || undefined,
+        auth_profile: authProfileDefault || undefined,
+        auth_profile_env: authProfileEnv || 'default',
+        request_auth_profiles: Object.fromEntries(Object.entries(requestAuthProfiles).filter(([_, v]) => !!v)),
+      }
+      const r = await api.post('/api/bruno/mapping-presets', payload)
+      setMsg(`Saved mapping preset "${r.preset?.name || name}".`)
+      setSelectedPreset(r.preset?.name || name)
+      await loadMappingPresets()
+    } catch (e) { setErr(e.message) }
+    finally { setPresetBusy(false) }
+  }
+
+  const applyMappingPreset = async (name) => {
+    setSelectedPreset(name)
+    if (!name) return
+    setPresetBusy(true); setErr(null); setMsg(null)
+    try {
+      const r = await api.get(`/api/bruno/mapping-preset?name=${encodeURIComponent(name)}`)
+      const p = r.preset || {}
+      if (p.collection_path && !collectionPath.trim()) setCollectionPath(p.collection_path)
+      if (p.environment) setEnvName(p.environment)
+      setAuthProfileDefault(p.auth_profile || '')
+      setAuthProfileEnv(p.auth_profile_env || 'default')
+      setRequestAuthProfiles(p.request_auth_profiles || {})
+      setPresetName(p.name || name)
+      setMsg(`Loaded mapping preset "${p.name || name}". ${p.collection_path ? 'Collection/env/mapping applied.' : 'Mapping applied.'}`)
+    } catch (e) { setErr(e.message) }
+    finally { setPresetBusy(false) }
+  }
+
+  const deleteMappingPreset = async () => {
+    const name = selectedPreset || presetName.trim()
+    if (!name) { setErr('Select a preset to delete.'); return }
+    setPresetBusy(true); setErr(null); setMsg(null)
+    try {
+      await api.delete(`/api/bruno/mapping-presets?name=${encodeURIComponent(name)}`)
+      setMsg(`Deleted mapping preset "${name}".`)
+      if (selectedPreset === name) setSelectedPreset('')
+      await loadMappingPresets()
+    } catch (e) { setErr(e.message) }
+    finally { setPresetBusy(false) }
+  }
+
+  const run = async (selectedKeysOverride = null) => {
     if (!collectionPath.trim()) { setErr('Load a collection first.'); return }
     setRunning(true); setErr(null); setMsg(null); setRunResult(null); setExpanded({})
     try {
@@ -701,12 +790,15 @@ function BrunoPage() {
         try { vars = JSON.parse(extraVars) } catch (e) { throw new Error('Extra variables must be valid JSON object') }
       }
       const reqs = collection?.requests || []
-      const selectedKeys = reqs.filter(r => selected[r.rel_path || r.name]).map(r => r.rel_path || r.name)
+      const selectedKeys = Array.isArray(selectedKeysOverride)
+        ? selectedKeysOverride
+        : reqs.filter(r => selected[r.rel_path || r.name]).map(r => r.rel_path || r.name)
       const payload = {
         path: collectionPath.trim(),
         environment: envName || undefined,
         environment_vars: vars,
-        selected: selectedKeys.length > 0 && selectedKeys.length < reqs.length ? selectedKeys : undefined,
+        selected: (selectedKeys && selectedKeys.length > 0 && (Array.isArray(selectedKeysOverride) || selectedKeys.length < reqs.length)) ? selectedKeys : undefined,
+        folder: folderFilter || undefined,
         stop_on_fail: stopOnFail,
         timeout_seconds: Number(timeoutSeconds) || 30,
         auth_profile: authProfileDefault || undefined,
@@ -721,12 +813,50 @@ function BrunoPage() {
       } else {
         setErr(r.error || 'Run failed')
       }
+      loadBrunoReports()
     } catch (e) {
       setErr(e.message)
     } finally { setRunning(false) }
   }
 
+  const runSingle = async (reqKey) => {
+    if (!reqKey) return
+    await run([reqKey])
+  }
+
+  const selectFailedOnly = () => {
+    const results = runResult?.results || []
+    if (!results.length) { setMsg('No previous run results to select from.'); return }
+    const failed = new Set(results.filter(r => r.status === 'failed' || r.status === 'error').map(r => r.rel_path || r.name))
+    const reqs = collection?.requests || []
+    const next = {}
+    reqs.forEach(r => { const k = r.rel_path || r.name; next[k] = failed.has(k) })
+    setSelected(next)
+    setSelectAll(false)
+    setMsg(`Selected ${failed.size} failed/error request(s).`)
+  }
+
+  const rerunFailed = async () => {
+    const results = runResult?.results || []
+    const failedKeys = results.filter(r => r.status === 'failed' || r.status === 'error').map(r => r.rel_path || r.name).filter(Boolean)
+    if (!failedKeys.length) { setMsg('No failed/error requests to rerun.'); return }
+    await run(failedKeys)
+  }
+
   const requests = collection?.requests || []
+  const availableFolders = Array.from(new Set(requests.map(r => {
+    const rp = (r.rel_path || '').replace(/\\/g,'/')
+    const idx = rp.indexOf('/')
+    return idx > 0 ? rp.slice(0, idx) : ''
+  }).filter(Boolean))).sort()
+  const filteredRequests = requests.filter(r => {
+    const q = filterText.trim().toLowerCase()
+    const rp = (r.rel_path || '').replace(/\\/g,'/')
+    if (folderFilter && !(rp === folderFilter || rp.startsWith(folderFilter + '/'))) return false
+    if (!q) return true
+    const hay = `${r.name || ''} ${r.method || ''} ${r.url || ''} ${r.rel_path || ''}`.toLowerCase()
+    return hay.includes(q)
+  })
   const envs = collection?.environments || []
   const counts = runResult?.counts
   const resultMap = {}
@@ -736,7 +866,7 @@ function BrunoPage() {
     <div>
       <PageHeader
         title="Bruno Collections"
-        sub="Import a Bruno collection folder, pick an environment, and run all endpoints in one go. Supports folder/collection inheritance, env vars, post-response var extraction, and Auth Broker mapping (no JS runtime)."
+        sub="Import a Bruno collection folder, pick an environment, and run all endpoints in one go. Supports folder/collection inheritance, env vars, script-lite chaining (no JS runtime), and Auth Broker mapping."
       />
       <Alert type="error">{err}</Alert>
       <Alert type="success">{msg}</Alert>
@@ -759,7 +889,7 @@ function BrunoPage() {
               <button className="btn btn-primary" onClick={loadCollection} disabled={loading}>{loading ? 'Loading...' : 'Load collection'}</button>
             </div>
           </div>
-          <div className="small muted mt-8">MVP note: scripts/tests JS blocks are detected but not executed (no JS runtime). Declarative <code>assert</code> blocks are evaluated and <code>vars:post-response</code> extraction is supported for chaining. Collection/folder inheritance is applied. Auth comes from Bruno auth or an optional Auth Broker profile mapping.</div>
+          <div className="small muted mt-8">Script-lite (no JS runtime): declarative <code>assert</code> and <code>vars:post-response</code> are supported; common script patterns are best-effort parsed (<code>bru.setVar/getVar</code>, <code>req.setHeader</code>, simple <code>expect(...)</code> tests). Unsupported JS lines are reported, not executed. Collection/folder inheritance is applied. Auth comes from Bruno auth or an optional Auth Broker profile mapping.</div>
         </div>
       </div>
 
@@ -802,19 +932,43 @@ function BrunoPage() {
                   <input type="text" value={authProfileEnv} onChange={e => setAuthProfileEnv(e.target.value)} placeholder="default" />
                 </div>
                 <div className="form-group full">
+                  <label>Mapping preset (save/load Bruno → Auth Broker mapping)</label>
+                  <div className="flex" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <select value={selectedPreset} onChange={e => applyMappingPreset(e.target.value)} style={{ minWidth: 220 }}>
+                      <option value="">(select preset)</option>
+                      {mappingPresets.map((p, i) => <option key={i} value={p.name}>{p.name}{p.collection_path ? ` — ${p.collection_path}` : ''}</option>)}
+                    </select>
+                    <input type="text" value={presetName} onChange={e => setPresetName(e.target.value)} placeholder="Preset name" style={{ minWidth: 180 }} />
+                    <button className="btn btn-sm" onClick={saveMappingPreset} disabled={presetBusy}>{presetBusy ? '...' : 'Save preset'}</button>
+                    <button className="btn btn-sm" onClick={deleteMappingPreset} disabled={presetBusy || (!selectedPreset && !presetName.trim())}>Delete</button>
+                    <button className="btn btn-sm" onClick={loadMappingPresets} disabled={presetBusy}>Refresh</button>
+                  </div>
+                  <div className="small muted mt-8">Saves default/per-request Auth Broker mapping + env/profile-env (no secrets). Stored in <code>config/bruno_mappings.json</code>.</div>
+                </div>
+                <div className="form-group full">
                   <label>Extra variables (JSON, optional override)</label>
                   <textarea style={{ minHeight: 90 }} value={extraVars} onChange={e => setExtraVars(e.target.value)} spellCheck={false} />
                 </div>
               </div>
 
-              <div className="flex mb-16" style={{ justifyContent: 'space-between' }}>
-                <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <input type="checkbox" checked={stopOnFail} onChange={e => setStopOnFail(e.target.checked)} />
-                  Stop on first failure/error
-                </label>
-                <div className="flex">
-                  <button className="btn" onClick={toggleAll}>{selectAll ? 'Deselect all' : 'Select all'}</button>
-                  <button className="btn btn-primary" onClick={run} disabled={running || requests.length === 0}>{running ? 'Running...' : 'Run selected'}</button>
+              <div className="flex mb-16" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                <div className="flex" style={{ gap: 12, flexWrap: 'wrap' }}>
+                  <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input type="checkbox" checked={stopOnFail} onChange={e => setStopOnFail(e.target.checked)} />
+                    Stop on first failure/error
+                  </label>
+                  <span className="small muted">{requests.filter(r => selected[r.rel_path || r.name]).length}/{requests.length} selected</span>
+                </div>
+                <div className="flex" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <select value={folderFilter} onChange={e => setFolderFilter(e.target.value)} style={{ minWidth: 160 }}>
+                    <option value="">All folders</option>
+                    {availableFolders.map((f, i) => <option key={i} value={f}>{f}/</option>)}
+                  </select>
+                  <input type="text" value={filterText} onChange={e => setFilterText(e.target.value)} placeholder="Filter requests (name/path/method)" style={{ minWidth: 220 }} />
+                  <button className="btn btn-sm" onClick={toggleAll}>{selectAll ? 'Deselect all' : 'Select all'}</button>
+                  <button className="btn btn-sm" onClick={selectFailedOnly} disabled={!runResult || !(runResult.results||[]).some(r => r.status === 'failed' || r.status === 'error')}>Select failed only</button>
+                  <button className="btn btn-sm" onClick={rerunFailed} disabled={running || !runResult || !(runResult.results||[]).some(r => r.status === 'failed' || r.status === 'error')}>Rerun failed</button>
+                  <button className="btn btn-primary" onClick={() => run()} disabled={running || requests.length === 0}>{running ? 'Running...' : 'Run selected'}</button>
                 </div>
               </div>
 
@@ -834,15 +988,16 @@ function BrunoPage() {
                       <th>Bruno auth</th>
                       <th>Auth Broker profile</th>
                       <th>Flags</th>
+                      <th>Run</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {requests.length === 0 && <tr><td colSpan="8"><Empty>No HTTP requests found in this collection.</Empty></td></tr>}
-                    {requests.map((r, i) => {
+                    {filteredRequests.length === 0 && <tr><td colSpan="9"><Empty>{requests.length === 0 ? 'No HTTP requests found in this collection.' : 'No requests match the filter.'}</Empty></td></tr>}
+                    {filteredRequests.map((r, i) => {
                       const key = r.rel_path || r.name
                       const mapped = requestAuthProfiles[key] || ''
                       return (
-                        <tr key={i}>
+                        <tr key={key || i}>
                           <td><input type="checkbox" checked={!!selected[key]} onChange={() => toggleOne(key)} /></td>
                           <td className="small muted">{r.seq ?? (i + 1)}</td>
                           <td><strong>{r.name}</strong><div className="small muted">{r.rel_path}</div></td>
@@ -861,6 +1016,9 @@ function BrunoPage() {
                           </td>
                           <td className="small">
                             {r.has_assertions && <Badge kind="green">assert</Badge>} {r.has_tests && <Badge kind="amber">tests</Badge>} {r.has_scripts && <Badge kind="amber">script</Badge>}
+                          </td>
+                          <td>
+                            <button className="btn btn-sm" onClick={() => runSingle(key)} disabled={running}>Run</button>
                           </td>
                         </tr>
                       )
@@ -898,7 +1056,14 @@ function BrunoPage() {
                     <div className="stat-pill"><strong>Skipped</strong> {counts?.skipped || 0}</div>
                     <div className="stat-pill"><strong>Duration</strong> {Math.round(runResult.duration_ms || 0)} ms</div>
                   </div>
-                  {runResult.report_path && <div className="small muted mb-16">Saved report: <code>{runResult.report_path}</code></div>}
+                  {runResult.report_path && (
+                    <div className="small muted mb-16" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <span>Saved report: <code>{runResult.report_path}</code></span>
+                      <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=junit`} target="_blank" rel="noreferrer">Export JUnit</a>
+                      <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=html`} target="_blank" rel="noreferrer">Export HTML</a>
+                      <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=md`} target="_blank" rel="noreferrer">Export MD</a>
+                    </div>
+                  )}
                   <div className="table-wrap">
                     <table>
                       <thead><tr><th>Name</th><th>Method</th><th>Status</th><th>HTTP</th><th>Duration</th><th>Notes</th></tr></thead>
@@ -975,6 +1140,46 @@ function BrunoPage() {
           </div>
         </div>
       )}
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">Recent Bruno runs</h2>
+            <p className="panel-sub">Saved run reports from the UI and CLI (`reports/bruno/`). Click a row to load it.</p>
+          </div>
+          <button className="btn btn-sm" onClick={loadBrunoReports} disabled={reportsLoading}>{reportsLoading ? 'Loading...' : 'Refresh'}</button>
+        </div>
+        <div className="panel-body" style={{ paddingTop: 0 }}>
+          {brunoReports.length === 0 ? (
+            <div className="small muted">No Bruno run reports yet.</div>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>When</th><th>Collection</th><th>Env</th><th>Result</th><th>Counts</th><th>Report</th></tr></thead>
+                <tbody>
+                  {brunoReports.map((rep, i) => (
+                    <tr key={rep.path || i} style={{ cursor: 'pointer' }} onClick={async () => {
+                      try {
+                        const r = await api.get(`/api/bruno/report?path=${encodeURIComponent(rep.path)}`)
+                        setRunResult({ ...(r.report || {}), report_path: r.path || rep.path })
+                        setExpanded({})
+                        setMsg(`Loaded run report: ${rep.path}`)
+                      } catch (e) { setErr(e.message) }
+                    }}>
+                      <td className="small muted">{rep.started_at ? new Date(rep.started_at).toLocaleString() : '-'}</td>
+                      <td className="small" style={{ fontWeight: 600 }}>{rep.name || '-'}</td>
+                      <td className="small">{rep.environment || 'default'}</td>
+                      <td><StatusBadge status={rep.ok ? 'passed' : 'failed'} /></td>
+                      <td className="small muted">{rep.counts ? `${rep.counts.passed||0}/${rep.counts.total||0} passed` : '-'}</td>
+                      <td className="small mono muted">{rep.path}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
@@ -1213,6 +1418,16 @@ function DataPage() {
   const [opId, setOpId] = useState('createOrder')
   const [genResult, setGenResult] = useState(null)
   const [genLoading, setGenLoading] = useState(false)
+  const [schemaInput, setSchemaInput] = useState(JSON.stringify({
+    type: "object",
+    required: ["name", "email", "age"],
+    properties: {
+      name: { type: "string" },
+      email: { type: "string", format: "email" },
+      age: { type: "integer", minimum: 18, maximum: 90 },
+      active: { type: "boolean" }
+    }
+  }, null, 2))
   const [maskInput, setMaskInput] = useState(JSON.stringify({
     customerId: "CUST-999",
     name: "Asha Patel",
@@ -1245,6 +1460,16 @@ function DataPage() {
     finally { setGenLoading(false) }
   }
 
+  const generateFromSchema = async () => {
+    setGenLoading(true); setErr(null); setGenResult(null)
+    try {
+      const schema = JSON.parse(schemaInput)
+      const r = await api.post('/api/data/generate', { json_schema: schema, seed: Number(seed) })
+      setGenResult(r)
+    } catch (e) { setErr(e.message) }
+    finally { setGenLoading(false) }
+  }
+
   const runMask = async () => {
     setMaskLoading(true); setErr(null); setMaskResult(null)
     try {
@@ -1262,7 +1487,7 @@ function DataPage() {
 
       <div className="panel">
         <div className="panel-header">
-          <div><h2 className="panel-title">Generate data</h2><p className="panel-sub">Schema-aware generation from OpenAPI, or a sample cross-component dataset (customer → order → invoice → payment).</p></div>
+          <div><h2 className="panel-title">Generate data</h2><p className="panel-sub">Schema-aware generation from OpenAPI or JSON schema, or a sample cross-component dataset (customer → order → invoice → payment).</p></div>
         </div>
         <div className="panel-body">
           <div className="form-grid mb-16">
@@ -1273,6 +1498,13 @@ function DataPage() {
           <div className="flex">
             <button className="btn btn-primary" onClick={generateFromSpec} disabled={genLoading}>{genLoading ? 'Generating...' : 'Generate from spec'}</button>
             <button className="btn" onClick={generateSample} disabled={genLoading}>Generate sample dataset</button>
+          </div>
+          <div className="form-group mt-16">
+            <label>JSON schema (for schema-based generation)</label>
+            <textarea style={{ minHeight: 160 }} value={schemaInput} onChange={e=>setSchemaInput(e.target.value)} spellCheck={false} />
+          </div>
+          <div className="flex mt-8">
+            <button className="btn" onClick={generateFromSchema} disabled={genLoading}>{genLoading ? 'Generating...' : 'Generate from JSON schema'}</button>
           </div>
           {genResult && <div className="mt-16"><JsonBlock value={genResult.payload} maxHeight={420} /></div>}
         </div>
