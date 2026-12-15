@@ -1,0 +1,18 @@
+info:
+  name: Health
+  type: http
+  seq: 1
+http:
+  method: GET
+  url: '{{baseUrl}}/api/health?ui_edited=1'
+  headers:
+  - name: X-Tenant
+    value: '{{tenantId}}'
+  auth:
+    type: bearer
+    token: '***'
+runtime:
+  assertions:
+  - expression: res.status
+    operator: eq
+    value: '200'

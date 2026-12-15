@@ -646,6 +646,15 @@ function BrunoPage() {
   const [timeoutSeconds, setTimeoutSeconds] = useState(30)
   const [runResult, setRunResult] = useState(null)
   const [expanded, setExpanded] = useState({})
+  const [expandedReq, setExpandedReq] = useState({})
+  const [reqDetailTab, setReqDetailTab] = useState({}) // per request key
+  const [resDetailTab, setResDetailTab] = useState({}) // per result key
+  const [reqScriptTab, setReqScriptTab] = useState({}) // per request key: pre|post|tests
+  const [draftRequests, setDraftRequests] = useState([])
+  const [draftEnvs, setDraftEnvs] = useState([])
+  const [draftName, setDraftName] = useState('')
+  const [saveBusy, setSaveBusy] = useState(false)
+  const [editingReq, setEditingReq] = useState({}) // key -> bool
   // Auth Broker mapping (optional)
   const [authProfiles, setAuthProfiles] = useState([])
   const [authProfileDefault, setAuthProfileDefault] = useState('') // '' = use Bruno auth
@@ -701,6 +710,11 @@ function BrunoPage() {
       const r = await api.post('/api/bruno/load', { path: collectionPath.trim() })
       setCollection(r.collection)
       const reqs = r.collection?.requests || []
+      // editable draft copy (used for edits + save-as)
+      setDraftRequests(JSON.parse(JSON.stringify(reqs)))
+      setDraftEnvs(JSON.parse(JSON.stringify(r.collection?.environments || [])))
+      setDraftName(((r.collection?.name || 'collection') + '-copy').slice(0, 60))
+      setEditingReq({})
       const sel = {}
       reqs.forEach(req => { sel[req.rel_path || req.name] = true })
       setSelected(sel)
@@ -797,6 +811,62 @@ function BrunoPage() {
       await loadMappingPresets()
     } catch (e) { setErr(e.message) }
     finally { setPresetBusy(false) }
+  }
+
+  const updateDraftRequest = (key, patch) => {
+    setDraftRequests(prev => (prev || []).map(r => ((r.rel_path || r.name) === key ? { ...r, ...patch } : r)))
+  }
+
+  const saveCollectionCopy = async (loadAfter = false) => {
+    if (!collection) { setErr('Load a collection first.'); return }
+    const name = (draftName || '').trim()
+    if (!name) { setErr('Enter a name for the new collection copy.'); return }
+    setSaveBusy(true); setErr(null); setMsg(null)
+    try {
+      // merge env table overrides into envs for saving (non-empty overrides win)
+      const mergedEnvs = (draftEnvs || []).map(e => {
+        const ename = e.name
+        const o = (envOverrides && envOverrides[ename]) ? envOverrides[ename] : {}
+        const vars = { ...(e.variables || {}) }
+        for (const [k, v] of Object.entries(o)) {
+          if (v !== undefined && v !== null && String(v).trim() !== '') vars[k] = v
+        }
+        return { ...e, variables: vars }
+      })
+      const payload = {
+        source_path: collectionPath.trim(),
+        new_name: name,
+        save_dir: 'collections',
+        collection: {
+          name,
+          collection_meta: collection.collection_meta || {},
+          environments: mergedEnvs,
+          requests: draftRequests || [],
+        }
+      }
+      const r = await api.post('/api/bruno/save', payload)
+      setMsg(`Saved collection copy to ${r.saved_path} (${r.requests_count} requests).`)
+      setCollectionPath(r.saved_path)
+      if (loadAfter) {
+        // load the saved copy
+        const lr = await api.post('/api/bruno/load', { path: r.saved_path })
+        setCollection(lr.collection)
+        const reqs2 = lr.collection?.requests || []
+        setDraftRequests(JSON.parse(JSON.stringify(reqs2)))
+        setDraftEnvs(JSON.parse(JSON.stringify(lr.collection?.environments || [])))
+        setDraftName(((lr.collection?.name || 'collection') + '-copy').slice(0, 60))
+        setEditingReq({})
+        const sel = {}
+        reqs2.forEach(req => { sel[req.rel_path || req.name] = true })
+        setSelected(sel); setSelectAll(true)
+        setMsg(`Saved and loaded: ${r.saved_path}`)
+      }
+      return r
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setSaveBusy(false)
+    }
   }
 
   const run = async (selectedKeysOverride = null, opts = {}) => {
@@ -900,7 +970,7 @@ function BrunoPage() {
     URL.revokeObjectURL(url)
   }
 
-  const requests = collection?.requests || []
+  const requests = collection ? draftRequests : []
   const availableFolders = Array.from(new Set(requests.map(r => {
     const rp = (r.rel_path || '').replace(/\\/g,'/')
     const idx = rp.indexOf('/')
@@ -964,6 +1034,19 @@ function BrunoPage() {
               </div>
             </div>
             <div className="panel-body">
+              <div className="mb-16" style={{ padding: 12, border: '1px solid var(--line)', borderRadius: 10, background: '#fbfcfe' }}>
+                <div className="flex" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
+                  <div style={{ flex: 1, minWidth: 220 }}>
+                    <label className="small" style={{ display: 'block', marginBottom: 6, fontWeight: 600 }}>Save edited collection as (new copy)</label>
+                    <input type="text" value={draftName} onChange={e => setDraftName(e.target.value)} placeholder="my-collection-copy" />
+                    <div className="small muted mt-8">Saves a YAML copy under <code>collections/</code> in the workspace (edits + env overrides). Original is not modified.</div>
+                  </div>
+                  <div className="flex" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <button className="btn btn-sm" onClick={() => saveCollectionCopy(false)} disabled={saveBusy || !collection}>{saveBusy ? 'Saving...' : 'Save copy'}</button>
+                    <button className="btn btn-sm btn-primary" onClick={() => saveCollectionCopy(true)} disabled={saveBusy || !collection}>{saveBusy ? 'Saving...' : 'Save & Load copy'}</button>
+                  </div>
+                </div>
+              </div>
               <div className="form-grid mb-16">
                 <div className="form-group">
                   <label>Environment</label>
@@ -1166,15 +1249,19 @@ function BrunoPage() {
                     {filteredRequests.map((r, i) => {
                       const key = r.rel_path || r.name
                       const mapped = requestAuthProfiles[key] || ''
+                      const isReqOpen = !!expandedReq[key]
+                      const hasBody = r.body !== undefined && r.body !== null && !(typeof r.body === 'string' && r.body.trim() === '') && !(typeof r.body === 'object' && !Array.isArray(r.body) && Object.keys(r.body || {}).length === 0 && !r.body_type)
+                      const bodyDisplay = r.body_form && Object.keys(r.body_form).length > 0 ? r.body_form : r.body
                       return (
-                        <tr key={key || i}>
-                          <td><input type="checkbox" checked={!!selected[key]} onChange={() => toggleOne(key)} /></td>
+                        <React.Fragment key={key || i}>
+                        <tr style={{ cursor: 'pointer' }} onClick={() => setExpandedReq(p => ({ ...p, [key]: !p[key] }))}>
+                          <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={!!selected[key]} onChange={() => toggleOne(key)} /></td>
                           <td className="small muted">{r.seq ?? (i + 1)}</td>
                           <td><strong>{r.name}</strong><div className="small muted">{r.rel_path}</div></td>
                           <td><Badge kind="blue">{r.method || '-'}</Badge></td>
                           <td className="small mono">{short(r.url, 60)}</td>
                           <td className="small">{r.auth_mode || 'inherit'}</td>
-                          <td>
+                          <td onClick={(e) => e.stopPropagation()}>
                             <select
                               value={mapped}
                               onChange={e => setRequestAuthProfiles(prev => ({ ...prev, [key]: e.target.value }))}
@@ -1187,13 +1274,331 @@ function BrunoPage() {
                           <td className="small">
                             {r.has_assertions && <Badge kind="green">assert</Badge>} {r.has_tests && <Badge kind="amber">tests</Badge>} {r.has_scripts && <Badge kind="amber">script</Badge>}
                           </td>
-                          <td>
+                          <td onClick={(e) => e.stopPropagation()}>
                             <div className="flex" style={{ gap: 6, flexWrap: 'wrap' }}>
+                              <button className="btn btn-sm" onClick={() => setExpandedReq(p => ({ ...p, [key]: !p[key] }))}>{isReqOpen ? 'Hide' : 'Details'}</button>
                               <button className="btn btn-sm" onClick={() => previewSingle(key)} disabled={running || previewing}>Preview</button>
                               <button className="btn btn-sm" onClick={() => runSingle(key)} disabled={running || previewing}>Run</button>
                             </div>
                           </td>
                         </tr>
+                        {isReqOpen && (() => {
+                          const activeTab = reqDetailTab[key] || 'params'
+                          const setTab = (t) => setReqDetailTab(p => ({ ...p, [key]: t }))
+                          const isEditing = !!editingReq[key]
+                          const setEditing = (v) => setEditingReq(p => ({ ...p, [key]: v }))
+                          const upd = (patch) => updateDraftRequest(key, patch)
+                          const updKV = (field, newObj) => updateDraftRequest(key, { [field]: newObj })
+                          const asObj = (v) => (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}
+                          const kvRows = (obj) => Object.entries(asObj(obj))
+                          const setKV = (field, oldK, newK, newV) => {
+                            const cur = { ...asObj(r[field]) }
+                            // rebuild preserving order while renaming key
+                            const next = {}
+                            let replaced = false
+                            for (const [k,val] of Object.entries(cur)) {
+                              if (!replaced && k === oldK) {
+                                next[newK] = newV
+                                replaced = true
+                              } else {
+                                next[k] = val
+                              }
+                            }
+                            if (!replaced) next[newK] = newV
+                            updKV(field, next)
+                          }
+                          const addKV = (field) => {
+                            const cur = { ...asObj(r[field]) }
+                            let i = 1; let k = `key${i}`
+                            while (Object.prototype.hasOwnProperty.call(cur, k)) { i++; k = `key${i}` }
+                            cur[k] = ''
+                            updKV(field, cur)
+                          }
+                          const delKV = (field, delK) => {
+                            const cur = { ...asObj(r[field]) }
+                            delete cur[delK]
+                            updKV(field, cur)
+                          }
+                          const tabs = [
+                            { id: 'params', label: 'Params', count: Object.keys(r.params || {}).length },
+                            { id: 'headers', label: 'Headers', count: Object.keys(r.headers || {}).length },
+                            { id: 'body', label: 'Body', count: (r.body_type || r.body_mode) ? null : null },
+                            { id: 'auth', label: 'Auth' },
+                            { id: 'vars', label: 'Vars' },
+                            { id: 'scripts', label: 'Scripts/Tests' },
+                            { id: 'assertions', label: 'Assertions', count: (r.assertions || []).length },
+                          ]
+                          if (r.docs || isEditing) tabs.push({ id: 'docs', label: 'Docs' })
+                          return (
+                          <tr>
+                            <td colSpan="9" style={{ background: '#fafbfc', padding: 0 }}>
+                              <div style={{ padding: '14px 14px 10px 14px' }}>
+                                <div className="flex" style={{ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                                  <div className="flex" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center', flex: 1 }}>
+                                    {isEditing ? (
+                                      <>
+                                        <select value={r.method || 'GET'} onChange={e => upd({ method: e.target.value })} style={{ width: 110, fontSize: 12, padding: '6px 8px' }}>
+                                          {['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'].map(m => <option key={m} value={m}>{m}</option>)}
+                                        </select>
+                                        <input type="text" value={r.url || ''} onChange={e => upd({ url: e.target.value })} style={{ flex: 1, minWidth: 220, fontSize: 12, padding: '6px 8px' }} placeholder="https://..." />
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Badge kind="blue">{r.method || '-'}</Badge>
+                                        <span className="mono small" style={{ wordBreak: 'break-all' }}>{r.url || '(no url)'}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                  <div className="flex" style={{ gap: 8, alignItems: 'center' }}>
+                                    <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); setEditing(!isEditing) }}>{isEditing ? 'Done' : 'Edit'}</button>
+                                    <span className="small muted">{isEditing ? 'Editing draft (save copy to persist)' : 'Click row/Details to close'}</span>
+                                  </div>
+                                </div>
+
+                                <div className="tabs" style={{ marginBottom: 12, paddingLeft: 0, paddingRight: 0, background: 'transparent' }}>
+                                  {tabs.map(t => (
+                                    <button key={t.id} type="button" className={`tab ${activeTab === t.id ? 'active' : ''}`} onClick={(e) => { e.stopPropagation(); setTab(t.id) }}>
+                                      {t.label}{typeof t.count === 'number' ? ` (${t.count})` : ''}
+                                    </button>
+                                  ))}
+                                </div>
+
+                                {activeTab === 'params' && (
+                                  <div>
+                                    <div className="small muted mb-8">Query parameters</div>
+                                    {isEditing ? (
+                                      <div>
+                                        <div className="table-wrap">
+                                          <table>
+                                            <thead><tr><th>Name</th><th>Value</th><th style={{width:60}}></th></tr></thead>
+                                            <tbody>
+                                              {kvRows(r.params).map(([k,v], i) => (
+                                                <tr key={i}>
+                                                  <td><input type="text" value={k} onChange={e => setKV('params', k, e.target.value, v)} style={{ width:'100%', fontSize:12, padding:'6px 8px' }} /></td>
+                                                  <td><input type="text" value={String(v ?? '')} onChange={e => setKV('params', k, k, e.target.value)} style={{ width:'100%', fontSize:12, padding:'6px 8px' }} /></td>
+                                                  <td><button className="btn btn-sm" onClick={() => delKV('params', k)}>✕</button></td>
+                                                </tr>
+                                              ))}
+                                              {kvRows(r.params).length === 0 && <tr><td colSpan="3" className="small muted">No params.</td></tr>}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                        <button className="btn btn-sm mt-8" onClick={() => addKV('params')}>+ Add param</button>
+                                      </div>
+                                    ) : (
+                                      r.params && Object.keys(r.params).length > 0 ? <JsonBlock value={r.params} maxHeight={220} /> : <div className="small muted">(no params)</div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {activeTab === 'headers' && (
+                                  <div>
+                                    <div className="small muted mb-8">Request headers</div>
+                                    {isEditing ? (
+                                      <div>
+                                        <div className="table-wrap">
+                                          <table>
+                                            <thead><tr><th>Name</th><th>Value</th><th style={{width:60}}></th></tr></thead>
+                                            <tbody>
+                                              {kvRows(r.headers).map(([k,v], i) => (
+                                                <tr key={i}>
+                                                  <td><input type="text" value={k} onChange={e => setKV('headers', k, e.target.value, v)} style={{ width:'100%', fontSize:12, padding:'6px 8px' }} /></td>
+                                                  <td><input type="text" value={String(v ?? '')} onChange={e => setKV('headers', k, k, e.target.value)} style={{ width:'100%', fontSize:12, padding:'6px 8px' }} /></td>
+                                                  <td><button className="btn btn-sm" onClick={() => delKV('headers', k)}>✕</button></td>
+                                                </tr>
+                                              ))}
+                                              {kvRows(r.headers).length === 0 && <tr><td colSpan="3" className="small muted">No headers.</td></tr>}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                        <button className="btn btn-sm mt-8" onClick={() => addKV('headers')}>+ Add header</button>
+                                      </div>
+                                    ) : (
+                                      r.headers && Object.keys(r.headers).length > 0 ? <JsonBlock value={r.headers} maxHeight={220} /> : <div className="small muted">(no headers)</div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {activeTab === 'body' && (
+                                  <div>
+                                    <div className="flex" style={{ gap: 10, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+                                      <div className="small muted">Body type:</div>
+                                      {isEditing ? (
+                                        <select value={r.body_type || r.body_mode || 'none'} onChange={e => {
+                                          const v = e.target.value
+                                          const patch = { body_type: v === 'none' ? null : v, body_mode: v }
+                                          if ((v === 'form-urlencoded' || v === 'multipart-form') && (!r.body_form || typeof r.body_form !== 'object')) patch.body_form = {}
+                                          upd(patch)
+                                        }} style={{ width: 200, fontSize: 12, padding: '6px 8px' }}>
+                                          {['none','json','text','xml','graphql','form-urlencoded','multipart-form'].map(x => <option key={x} value={x}>{x}</option>)}
+                                        </select>
+                                      ) : <strong className="small">{r.body_type || r.body_mode || 'none'}</strong>}
+                                    </div>
+                                    {(['form-urlencoded','multipart-form'].includes((r.body_type || r.body_mode || '').toLowerCase())) ? (
+                                      isEditing ? (
+                                        <div>
+                                          <div className="table-wrap">
+                                            <table>
+                                              <thead><tr><th>Key</th><th>Value</th><th style={{width:60}}></th></tr></thead>
+                                              <tbody>
+                                                {kvRows(r.body_form).map(([k,v], i) => (
+                                                  <tr key={i}>
+                                                    <td><input type="text" value={k} onChange={e => setKV('body_form', k, e.target.value, v)} style={{ width:'100%', fontSize:12, padding:'6px 8px' }} /></td>
+                                                    <td><input type="text" value={String(v ?? '')} onChange={e => setKV('body_form', k, k, e.target.value)} style={{ width:'100%', fontSize:12, padding:'6px 8px' }} /></td>
+                                                    <td><button className="btn btn-sm" onClick={() => delKV('body_form', k)}>✕</button></td>
+                                                  </tr>
+                                                ))}
+                                                {kvRows(r.body_form).length === 0 && <tr><td colSpan="3" className="small muted">No form fields.</td></tr>}
+                                              </tbody>
+                                            </table>
+                                          </div>
+                                          <button className="btn btn-sm mt-8" onClick={() => addKV('body_form')}>+ Add field</button>
+                                        </div>
+                                      ) : (
+                                        bodyDisplay !== undefined && bodyDisplay !== null && Object.keys(bodyDisplay || {}).length > 0 ? <JsonBlock value={bodyDisplay} maxHeight={260} /> : <div className="small muted">(no form fields)</div>
+                                      )
+                                    ) : (
+                                      isEditing ? (
+                                        <textarea value={typeof r.body === 'string' ? r.body : (r.body == null ? '' : JSON.stringify(r.body, null, 2))} onChange={e => upd({ body: e.target.value })} style={{ width:'100%', minHeight: 180, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} placeholder="Request body..." />
+                                      ) : (
+                                        bodyDisplay !== undefined && bodyDisplay !== null && (typeof bodyDisplay !== 'object' || Object.keys(bodyDisplay || {}).length > 0 || Array.isArray(bodyDisplay)) ? (
+                                          typeof bodyDisplay === 'string' ? <pre style={{ margin: 0, maxHeight: 260, overflow: 'auto', fontSize: 12 }}>{bodyDisplay}</pre> : <JsonBlock value={bodyDisplay} maxHeight={260} />
+                                        ) : <div className="small muted">(no body)</div>
+                                      )
+                                    )}
+                                    {(((r.body_type || r.body_mode || '').toLowerCase()) === 'graphql') && (
+                                      <div style={{ marginTop: 10 }}>
+                                        <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>GraphQL variables</div>
+                                        {isEditing ? (
+                                          <textarea value={r.body_graphql_vars || ''} onChange={e => upd({ body_graphql_vars: e.target.value })} style={{ width:'100%', minHeight: 120, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} placeholder='{"id":"1"}' />
+                                        ) : (
+                                          r.body_graphql_vars ? <pre style={{ margin: 0, maxHeight: 180, overflow: 'auto', fontSize: 12 }}>{String(r.body_graphql_vars)}</pre> : <div className="small muted">(no variables)</div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {activeTab === 'auth' && (
+                                  <div>
+                                    <div className="small muted mb-8">Auth configuration (Bruno). Runtime may still be overridden by Auth Broker mapping.</div>
+                                    {isEditing ? (
+                                      <div className="grid-2">
+                                        <div className="form-group">
+                                          <label className="small">Auth mode/type</label>
+                                          <select value={r.auth_mode || r.auth?.type || 'inherit'} onChange={e => {
+                                            const mode = e.target.value
+                                            const nextAuth = { ...(r.auth || {}), type: mode === 'inherit' ? (r.auth?.type || 'bearer') : mode }
+                                            upd({ auth_mode: mode, auth: nextAuth })
+                                          }} style={{ width:'100%', fontSize:12, padding:'6px 8px' }}>
+                                            {['inherit','none','bearer','basic','apikey','oauth2','awsv4','digest','ntlm'].map(x => <option key={x} value={x}>{x}</option>)}
+                                          </select>
+                                        </div>
+                                        <div className="form-group">
+                                          <label className="small">Auth fields (JSON)</label>
+                                          <textarea defaultValue={JSON.stringify(r.auth || {}, null, 2)} key={`auth-${key}-${isEditing}`} onChange={e => { try { upd({ auth: JSON.parse(e.target.value) }) } catch {} }} style={{ width:'100%', minHeight: 120, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} />
+                                          <div className="small muted mt-8">Edit JSON directly (token/username/password/key/value/placement etc.).</div>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <JsonBlock value={{ mode: r.auth_mode || 'inherit', ...(r.auth || {}) }} maxHeight={220} />
+                                    )}
+                                  </div>
+                                )}
+
+                                {activeTab === 'vars' && (
+                                  <div>
+                                    <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Pre-request vars</div>
+                                    {isEditing ? (
+                                      <textarea defaultValue={JSON.stringify(r.vars || {}, null, 2)} key={`vars-${key}-${isEditing}`} onChange={e => { try { upd({ vars: JSON.parse(e.target.value) }) } catch {} }} style={{ width:'100%', minHeight: 100, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} />
+                                    ) : (
+                                      r.vars && Object.keys(r.vars).length > 0 ? <JsonBlock value={r.vars} maxHeight={160} /> : <div className="small muted mb-8">(none)</div>
+                                    )}
+                                    <div className="small" style={{ fontWeight: 700, marginBottom: 6, marginTop: 10 }}>Post-response vars (declarative extraction)</div>
+                                    {isEditing ? (
+                                      <textarea defaultValue={JSON.stringify(r.vars_post_response || {}, null, 2)} key={`vpr-${key}-${isEditing}`} onChange={e => { try { upd({ vars_post_response: JSON.parse(e.target.value) }) } catch {} }} style={{ width:'100%', minHeight: 100, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} />
+                                    ) : (
+                                      r.vars_post_response && Object.keys(r.vars_post_response).length > 0 ? <JsonBlock value={r.vars_post_response} maxHeight={160} /> : <div className="small muted mb-8">(none) — use this or script-lite <code>bru.setVar(...)</code> for chaining.</div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {activeTab === 'scripts' && (() => {
+                                  const sTab = reqScriptTab[key] || (r.scripts?.pre_request ? 'pre' : (r.scripts?.post_response ? 'post' : 'tests'))
+                                  const setSTab = (t) => setReqScriptTab(p => ({ ...p, [key]: t }))
+                                  const hasPre = !!r.scripts?.pre_request
+                                  const hasPost = !!r.scripts?.post_response
+                                  const hasTests = !!r.tests
+                                  return (
+                                  <div>
+                                    <div className="small muted mb-8">Script-lite runs common patterns (set/get var, simple assertions, header set). Full JS runtime is not executed.</div>
+                                    <div className="tabs" style={{ marginBottom: 10, paddingLeft: 0, paddingRight: 0, background: 'transparent' }}>
+                                      {[
+                                        { id: 'pre', label: `Pre-request${hasPre ? ' •' : ''}` },
+                                        { id: 'post', label: `Post-response${hasPost ? ' •' : ''}` },
+                                        { id: 'tests', label: `Tests${hasTests ? ' •' : ''}` },
+                                      ].map(t => (
+                                        <button key={t.id} type="button" className={`tab ${sTab === t.id ? 'active' : ''}`} onClick={(e) => { e.stopPropagation(); setSTab(t.id) }}>{t.label}</button>
+                                      ))}
+                                    </div>
+                                    {sTab === 'pre' && (
+                                      isEditing
+                                        ? <textarea value={r.scripts?.pre_request || ''} onChange={e => upd({ scripts: { ...(r.scripts || {}), pre_request: e.target.value } })} style={{ width:'100%', minHeight: 180, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} />
+                                        : (hasPre ? <pre style={{ margin: 0, maxHeight: 240, overflow: 'auto', fontSize: 12 }}>{r.scripts.pre_request}</pre> : <div className="small muted">(no pre-request script)</div>)
+                                    )}
+                                    {sTab === 'post' && (
+                                      isEditing
+                                        ? <textarea value={r.scripts?.post_response || ''} onChange={e => upd({ scripts: { ...(r.scripts || {}), post_response: e.target.value } })} style={{ width:'100%', minHeight: 180, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} />
+                                        : (hasPost ? <pre style={{ margin: 0, maxHeight: 240, overflow: 'auto', fontSize: 12 }}>{r.scripts.post_response}</pre> : <div className="small muted">(no post-response script)</div>)
+                                    )}
+                                    {sTab === 'tests' && (
+                                      isEditing
+                                        ? <textarea value={r.tests || ''} onChange={e => upd({ tests: e.target.value })} style={{ width:'100%', minHeight: 180, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} />
+                                        : (hasTests ? <pre style={{ margin: 0, maxHeight: 240, overflow: 'auto', fontSize: 12 }}>{r.tests}</pre> : <div className="small muted">(no tests)</div>)
+                                    )}
+                                  </div>
+                                  )
+                                })()}
+
+                                {activeTab === 'assertions' && (
+                                  <div>
+                                    {isEditing ? (
+                                      <div>
+                                        <div className="small muted mb-8">Edit assertions as JSON array: [{`{"expression":"res.status","operator":"eq 200"}`}]</div>
+                                        <textarea defaultValue={JSON.stringify(r.assertions || [], null, 2)} key={`assert-${key}-${isEditing}`} onChange={e => { try { upd({ assertions: JSON.parse(e.target.value) }) } catch {} }} style={{ width:'100%', minHeight: 160, fontSize: 12, fontFamily: 'var(--mono, monospace)' }} />
+                                      </div>
+                                    ) : (
+                                      (r.assertions || []).length > 0 ? (
+                                        <div className="table-wrap">
+                                          <table>
+                                            <thead><tr><th>Expression</th><th>Operator</th></tr></thead>
+                                            <tbody>
+                                              {(r.assertions || []).map((a, j) => (
+                                                <tr key={j}><td className="mono small">{a.expression}</td><td className="small">{a.operator}</td></tr>
+                                              ))}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      ) : <div className="small muted">No declarative assertions.</div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {activeTab === 'docs' && (
+                                  <div>
+                                    {isEditing ? (
+                                      <textarea value={r.docs || ''} onChange={e => upd({ docs: e.target.value })} style={{ width:'100%', minHeight: 140, fontSize: 12 }} placeholder="Docs / notes..." />
+                                    ) : (
+                                      r.docs ? <pre style={{ margin: 0, maxHeight: 220, overflow: 'auto', fontSize: 12, whiteSpace: 'pre-wrap' }}>{r.docs}</pre> : <div className="small muted">(no docs)</div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                          )
+                        })()}
+                        </React.Fragment>
                       )
                     })}
                   </tbody>
@@ -1268,53 +1673,91 @@ function BrunoPage() {
                                 <td>{r.duration_ms != null ? `${Math.round(r.duration_ms)} ms` : '-'}</td>
                                 <td className="small">{r.error ? <span style={{color:'var(--red)'}}>{short(r.error, 120)}</span> : (r.notes && r.notes.length ? short(r.notes.join(' '), 100) : '-')}</td>
                               </tr>
-                              {isOpen && (
+                              {isOpen && (() => {
+                                const activeTab = resDetailTab[key] || 'response'
+                                const setTab = (t) => setResDetailTab(p => ({ ...p, [key]: t }))
+                                const resp = r.response || {}
+                                const reqSent = r.request || {}
+                                const hasAssertions = (r.assertions || []).length > 0
+                                const hasVars = r.extracted_vars && Object.keys(r.extracted_vars).length > 0
+                                return (
                                 <tr>
                                   <td colSpan="8" style={{ background: '#fafbfc' }}>
-                                    <div style={{ padding: '8px 4px' }}>
+                                    <div style={{ padding: '10px 6px' }}>
                                       {r.error && <Alert type="error">{r.error}</Alert>}
-                                      <div className="small mb-8"><strong>Auth source:</strong> {r.auth_source || 'bruno'}{r.auth_profile ? ` (profile: ${r.auth_profile})` : ''}</div>
-                                      {(r.assertions || []).length > 0 && (
-                                        <div className="mb-16">
-                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Assertions</div>
-                                          <div className="table-wrap">
-                                            <table>
-                                              <thead><tr><th>Expression</th><th>Operator</th><th>Actual</th><th>Result</th></tr></thead>
-                                              <tbody>
-                                                {r.assertions.map((a, j) => (
-                                                  <tr key={j}>
-                                                    <td className="mono small">{a.expression}</td>
-                                                    <td className="small">{a.operator}</td>
-                                                    <td className="small mono">{typeof a.actual === 'object' ? JSON.stringify(a.actual) : String(a.actual ?? '')}</td>
-                                                    <td>{a.passed ? <Badge kind="green">pass</Badge> : <Badge kind="red">fail</Badge>} {!a.passed && <span className="small" style={{color:'var(--red)'}}> {a.message}</span>}</td>
-                                                  </tr>
-                                                ))}
-                                              </tbody>
-                                            </table>
-                                          </div>
-                                        </div>
-                                      )}
-                                      {r.extracted_vars && Object.keys(r.extracted_vars).length > 0 && (
-                                        <div className="mb-16">
-                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Extracted vars (post-response)</div>
-                                          <JsonBlock value={r.extracted_vars} maxHeight={120} />
-                                        </div>
-                                      )}
-                                      <div className="grid-2">
-                                        <div>
-                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Request (redacted)</div>
-                                          <JsonBlock value={r.request || {}} maxHeight={220} />
-                                        </div>
-                                        <div>
-                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Response (redacted)</div>
-                                          <JsonBlock value={r.response || {}} maxHeight={220} />
-                                        </div>
+                                      <div className="small mb-8" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                                        <span><strong>Auth source:</strong> {r.auth_source || 'bruno'}{r.auth_profile ? ` (profile: ${r.auth_profile})` : ''}</span>
+                                        {r.http_status != null && <span><strong>Status:</strong> {r.http_status}{resp.status_text ? ` ${resp.status_text}` : ''}</span>}
+                                        {r.duration_ms != null && <span><strong>Time:</strong> {Math.round(r.duration_ms)} ms</span>}
+                                        {resp.size_bytes != null && <span><strong>Size:</strong> {resp.size_bytes} bytes</span>}
+                                        {resp.content_type && <span><strong>Content-Type:</strong> {resp.content_type}</span>}
                                       </div>
-                                      {(r.notes || []).length > 0 && <div className="small muted mt-8">Notes: {r.notes.join(' ')}</div>}
+                                      {(r.notes || []).length > 0 && <div className="small muted mb-8"><strong>Notes:</strong> {r.notes.join(' ')}</div>}
+
+                                      <div className="tabs" style={{ marginBottom: 10, paddingLeft: 0, paddingRight: 0, background: 'transparent' }}>
+                                        {[
+                                          { id: 'response', label: 'Response Body' },
+                                          { id: 'resHeaders', label: 'Response Headers' },
+                                          { id: 'request', label: 'Request Sent' },
+                                          { id: 'tests', label: `Assertions & Vars${(hasAssertions || hasVars) ? ' •' : ''}` },
+                                        ].map(t => (
+                                          <button key={t.id} type="button" className={`tab ${activeTab === t.id ? 'active' : ''}`} onClick={(e) => { e.stopPropagation(); setTab(t.id) }}>{t.label}</button>
+                                        ))}
+                                      </div>
+
+                                      {activeTab === 'response' && (
+                                        <div>
+                                          {resp.body !== undefined && resp.body !== null ? (
+                                            typeof resp.body === 'string' ? <pre style={{ margin: 0, maxHeight: 320, overflow: 'auto', fontSize: 12 }}>{resp.body}</pre> : <JsonBlock value={resp.body} maxHeight={320} />
+                                          ) : <div className="small muted">{r.status === 'dry_run' ? 'No response (dry run — request was not sent).' : '(no response body)'}</div>}
+                                        </div>
+                                      )}
+
+                                      {activeTab === 'resHeaders' && (
+                                        <div>
+                                          {resp.headers && Object.keys(resp.headers).length > 0 ? <JsonBlock value={resp.headers} maxHeight={280} /> : <div className="small muted">(no response headers)</div>}
+                                        </div>
+                                      )}
+
+                                      {activeTab === 'request' && (
+                                        <div>
+                                          <div className="small muted mb-8">Redacted request as sent (resolved vars/auth/mapping).</div>
+                                          <JsonBlock value={reqSent} maxHeight={320} />
+                                        </div>
+                                      )}
+
+                                      {activeTab === 'tests' && (
+                                        <div>
+                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Assertions</div>
+                                          {hasAssertions ? (
+                                            <div className="table-wrap mb-16">
+                                              <table>
+                                                <thead><tr><th>Expression</th><th>Operator</th><th>Actual</th><th>Result</th></tr></thead>
+                                                <tbody>
+                                                  {(r.assertions || []).map((a, j) => (
+                                                    <tr key={j}>
+                                                      <td className="mono small">{a.expression}</td>
+                                                      <td className="small">{a.operator}</td>
+                                                      <td className="small mono">{typeof a.actual === 'object' ? JSON.stringify(a.actual) : String(a.actual ?? '')}</td>
+                                                      <td>{a.passed ? <Badge kind="green">pass</Badge> : <Badge kind="red">fail</Badge>} {!a.passed && <span className="small" style={{color:'var(--red)'}}> {a.message}</span>}</td>
+                                                    </tr>
+                                                  ))}
+                                                </tbody>
+                                              </table>
+                                            </div>
+                                          ) : <div className="small muted mb-16">No assertions evaluated.</div>}
+
+                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Extracted vars (post-response / script-lite)</div>
+                                          {hasVars ? <JsonBlock value={r.extracted_vars} maxHeight={160} /> : <div className="small muted mb-8">No vars extracted.</div>}
+
+                                          {(r.notes || []).length > 0 && <div className="small muted mt-8"><strong>Notes:</strong> {r.notes.join(' ')}</div>}
+                                        </div>
+                                      )}
                                     </div>
                                   </td>
                                 </tr>
-                              )}
+                                )
+                              })()}
                             </React.Fragment>
                           )
                         })}

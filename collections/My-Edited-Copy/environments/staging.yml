@@ -1,0 +1,9 @@
+name: staging
+variables:
+- name: baseUrl
+  value: https://staging.example.test
+- name: apiToken
+  value: ''
+  secret: true
+- name: tenantId
+  value: ''

@@ -1233,6 +1233,77 @@ def bruno_run(req: BrunoRunRequest):
     return report
 
 
+# ---------- Bruno save (editable copy) ----------
+
+class BrunoSaveRequest(BaseModel):
+    source_path: Optional[str] = None
+    new_name: str
+    save_dir: str = "collections"  # relative to project root
+    collection: Dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/api/bruno/save")
+def bruno_save(req: BrunoSaveRequest):
+    root = _project_root()
+    name = (req.new_name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="new_name is required")
+    # sanitize folder name
+    import re as _re
+    safe = _re.sub(r'[\\/:*?"<>|]+', '-', name).strip().strip('.')
+    safe = _re.sub(r'\s+', '-', safe)[:80] or 'collection'
+    save_dir = (req.save_dir or "collections").strip().strip('/')
+    if not save_dir:
+        save_dir = "collections"
+    dest = _safe_path(root, save_dir) / safe
+    # don't overwrite existing dir unexpectedly
+    if dest.exists():
+        # add suffix
+        i = 2
+        while ( _safe_path(root, save_dir) / f"{safe}-{i}" ).exists():
+            i += 1
+        dest = _safe_path(root, save_dir) / f"{safe}-{i}"
+        safe = dest.name
+
+    collection = req.collection or {}
+    if not isinstance(collection, dict):
+        raise HTTPException(status_code=400, detail="collection must be an object")
+
+    # ensure minimal shape
+    collection = dict(collection)
+    collection['name'] = name
+
+    # scrub masked secret placeholders from environments before writing
+    envs = []
+    for env in (collection.get('environments') or []):
+        if not isinstance(env, dict):
+            continue
+        e = dict(env)
+        vars_in = dict(e.get('variables') or {})
+        cleaned = {}
+        for k, v in vars_in.items():
+            if v == '***' or v == '***REDACTED***':
+                # masked value - keep key but empty (secret remains in secrets list)
+                cleaned[k] = ''
+            else:
+                cleaned[k] = v
+        e['variables'] = cleaned
+        envs.append(e)
+    collection['environments'] = envs
+
+    from ath.bruno.writer import write_collection_yaml
+    out = write_collection_yaml(collection, dest, new_name=name)
+    rel = str(out.resolve().relative_to(root)).replace('\\', '/')
+    return {
+        "ok": True,
+        "name": name,
+        "saved_path": rel,
+        "absolute_path": str(out.resolve()),
+        "requests_count": len(collection.get('requests') or []),
+        "environments_count": len(collection.get('environments') or []),
+    }
+
+
 # ---------- static frontend (SPA) ----------
 
 # Prefer the bundled static build (shipped in repo/snapshot) over the local vite dist.

@@ -936,11 +936,16 @@ class BrunoRunner:
             result["extracted_vars"] = {k: ("***REDACTED***" if self.redactor._is_sensitive_name(k) else _safe_preview(v, 200)) for k, v in (extracted_vars or {}).items()}
             if extracted_vars:
                 notes.append(f"Extracted post-response vars: {', '.join(extracted_vars.keys())}")
+            resp_bytes = resp.content or b""
             result["response"] = {
                 "status": resp.status_code,
+                "status_text": getattr(resp, 'reason_phrase', '') or '',
                 "headers": self.redactor.redact_headers({k: str(v) for k, v in list(resp.headers.items())[:40]}),
                 "body": self.redactor.redact_body(resp_json if resp_json is not None else (resp_text[:4000] if resp_text else None)),
                 "truncated": bool(resp_text and len(resp_text) > 4000),
+                "size_bytes": len(resp_bytes),
+                "content_type": resp.headers.get('content-type'),
+                "time_ms": round(duration_ms, 2),
             }
             # Redact request info that goes to report
             result["request"] = {
