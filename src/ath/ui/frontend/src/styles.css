@@ -101,6 +101,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #bfdbfe; border-c
 .help { font-size: 11px; color: var(--muted); }
 
 .split { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 18px; }
+.split.split-equal { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
 .list-pane { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .list-item {
   padding: 12px 14px; border-bottom: 1px solid #edf0f3; cursor: pointer;
@@ -146,5 +147,5 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #bfdbfe; border-c
 .right { text-align: right; }
 .mono { font-family: var(--mono); }
 
-@media (max-width: 1200px) { .grid-cards { grid-template-columns: repeat(3, minmax(0,1fr)); } .split { grid-template-columns: 1fr; } }
+@media (max-width: 1200px) { .grid-cards { grid-template-columns: repeat(3, minmax(0,1fr)); } .split, .split.split-equal { grid-template-columns: 1fr; } }
 @media (max-width: 700px) { .app { flex-direction: column; } .sidebar { width: 100%; height: auto; position: static; } .grid-cards { grid-template-columns: repeat(2, minmax(0,1fr)); } .form-grid { grid-template-columns: 1fr; } .main { padding: 14px; } }

@@ -665,6 +665,7 @@ function BrunoPage() {
   // Environment variable overrides (per env name) for secrets/missing values
   const [envOverrides, setEnvOverrides] = useState({}) // { [envName]: { [varName]: value } }
   const [envEditorOpen, setEnvEditorOpen] = useState({}) // { [envName]: bool }
+  const [brunoPanelTab, setBrunoPanelTab] = useState('requests') // 'requests' | 'environments'
 
   const loadBrunoReports = async () => {
     setReportsLoading(true)
@@ -950,7 +951,7 @@ function BrunoPage() {
       </div>
 
       {collection && (
-        <div className="split">
+        <div className="split split-equal">
           <div className="panel">
             <div className="panel-header">
               <div>
@@ -1007,6 +1008,17 @@ function BrunoPage() {
                 </div>
               </div>
 
+              <div className="tabs" style={{ marginBottom: 14, paddingLeft: 0, paddingRight: 0 }}>
+                <button type="button" className={`tab ${brunoPanelTab === 'requests' ? 'active' : ''}`} onClick={() => setBrunoPanelTab('requests')}>
+                  Requests ({requests.length})
+                </button>
+                <button type="button" className={`tab ${brunoPanelTab === 'environments' ? 'active' : ''}`} onClick={() => setBrunoPanelTab('environments')}>
+                  Environments ({envs.length})
+                </button>
+              </div>
+
+              {brunoPanelTab === 'environments' && (
+                <div>
               {envs.length > 0 && (
                 <div className="mb-16">
                   <div className="flex" style={{ justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
@@ -1102,6 +1114,12 @@ function BrunoPage() {
                 </div>
               )}
 
+                  {envs.length === 0 && <div className="small muted mb-16">No environments found in this collection.</div>}
+                </div>
+              )}
+
+              {brunoPanelTab === 'requests' && (
+                <>
               <div className="flex mb-16" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                 <div className="flex" style={{ gap: 12, flexWrap: 'wrap' }}>
                   <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1181,6 +1199,8 @@ function BrunoPage() {
                   </tbody>
                 </table>
               </div>
+                </>
+              )}
             </div>
           </div>
 
