@@ -999,9 +999,9 @@
                         <li>Demo collection: <code>examples/bruno-hub-api</code> (or absolute path like <code>C:\Works\api-test-hub\examples\bruno-hub-api</code>).</li>
                       </ul>
                     </li>
-                    <li>Click <strong>Load collection</strong>. Review the detected requests and environments.</li>
-                    <li>Select an <strong>Environment</strong> (e.g. <code>local</code>). If the collection has multiple environments, each is shown in a table — review values and fill missing/secret variables (common after ZIP import, since secrets are not exported). Overrides are used for the run only. You can also add extra JSON variable overrides.</li>
-                    <li>Choose requests (select/deselect), use <strong>folder</strong>/text <strong>filter</strong> to find requests, or click <strong>Run</strong> on a single row. Use <strong>Run selected</strong> for batch runs; after a run you can <strong>Select failed only</strong> or <strong>Rerun failed</strong> for quick reruns. Use <strong>Preview (dry run)</strong> to resolve vars/auth/mapping/script-lite/body without sending HTTP (great for debugging real collections).</li>
+                    <li>Click <strong>Load collection</strong>. The collection panel and run-results panel are shown side-by-side (50/50 on wide screens).</li>
+                    <li>Use the <strong>Environments</strong> tab to review/edit env values before run (each environment has its own table). Fill missing/secret variables when needed (common after ZIP import, since secrets are not exported). Select the active environment from the dropdown (or “Use for run”). Overrides are used for the run only.</li>
+                    <li>Use the <strong>Requests</strong> tab to choose requests (select/deselect), use <strong>folder</strong>/text <strong>filter</strong>, or click <strong>Run/Preview</strong> on a single row. Use <strong>Run selected</strong> for batch runs; after a run you can <strong>Select failed only</strong> or <strong>Rerun failed</strong>. Use <strong>Preview (dry run)</strong> to resolve vars/auth/mapping/script-lite/body without sending HTTP.</li>
                     <li>Review results: pass/fail/error/preview counts, HTTP status, duration, assertion results (including script-lite), extracted vars, and redacted request/response details (click a row to expand).</li>
                     <li>Export a saved run report as <strong>JUnit XML / HTML / Markdown</strong> (buttons next to the saved report path), or via CLI (<code>--junit-out</code> / <code>--html-out</code> / <code>--md-out</code>). Use <strong>Download JSON</strong> to save the current run/preview result.</li>
                     <li>Open <strong>Recent Bruno runs</strong> (below results) to reload a saved report. CLI alternatives: <code>python -m ath bruno run &lt;collection&gt; --env &lt;name&gt; --format summary</code> (run) or add <code>--dry-run</code> (preview only, no HTTP).</li>
@@ -1023,7 +1023,7 @@
               <div>
                 <div class="mini-card">
                   <h5>Where in the UI</h5>
-                  <p><strong>Bruno</strong> page &rarr; load collection &rarr; select env/requests &rarr; <strong>Preview (dry run)</strong> or <strong>Run selected</strong>. Recent saved runs appear under <strong>Recent Bruno runs</strong>.</p>
+                  <p><strong>Bruno</strong> page &rarr; load collection &rarr; <strong>Environments</strong> tab (fill secrets/vars) &rarr; <strong>Requests</strong> tab (select/filter/run) &rarr; <strong>Preview (dry run)</strong> or <strong>Run selected</strong>. Results appear in the right panel; recent saved runs appear under <strong>Recent Bruno runs</strong>.</p>
                 </div>
                 <div class="mini-card">
                   <h5>When to use it</h5>
@@ -1594,5 +1594,6 @@
       openStep((firstIncomplete || steps[0]).id, false);
     })();
   </script>
-</body>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6a2712dbec73c23',t:'MTc5NzMwNjE4NQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6a2712dbec73c23',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 </html>
