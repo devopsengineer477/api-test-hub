@@ -236,3 +236,92 @@ def test_cli_run_passes_only_when_no_request_failed():
     assert _bruno_report_ok({"ok": True, "counts": {"failed": 0, "error": 2}}) is False
     assert _bruno_report_ok({"ok": False, "counts": {}}) is False
     assert _bruno_report_ok({"ok": True, "dry_run": True, "counts": {"failed": 0}}) is True
+
+
+# ---------------------------------------------------------------- container backend
+
+requires_container = pytest.mark.skipif(
+    _STATUS.get("backend") != "container", reason="container backend not active in this environment"
+)
+
+
+@pytest.fixture
+def isolated_state():
+    """Snapshot and restore the module-level sandbox cache so tests do not leak state."""
+    saved = dict(js_sandbox._STATE)
+    yield
+    js_sandbox._STATE.clear()
+    js_sandbox._STATE.update(saved)
+
+
+def test_container_argv_is_hardened(monkeypatch, isolated_state):
+    monkeypatch.setitem(js_sandbox._STATE, "image", "ath-js-sandbox:1")
+    monkeypatch.setenv("ATH_JS_CONTAINER_USER", "1000:1000")
+    monkeypatch.setenv("ATH_JS_CONTAINER_EXTRA_ARGS", "--tmpfs /dev/pts")
+    argv = js_sandbox._container_argv("podman", "ath-js-test")
+    joined = " ".join(argv)
+    for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges",
+                 "--pids-limit 64", "--memory 256m", "--user 1000:1000", "--tmpfs /dev/pts"):
+        assert flag in joined, flag
+    assert "--privileged" not in argv and "--network=host" not in joined
+    assert "--volume" not in argv and "-v" not in argv and "--mount" not in argv
+    assert argv[argv.index("--name") + 1] == "ath-js-test"
+    assert argv[-1] == js_sandbox.RUNNER_IN_IMAGE
+
+
+@pytest.mark.parametrize("extra", ["--privileged", "--network host", "-v /:/host", "--tmpfs relative"])
+def test_container_extra_args_only_allow_tmpfs(monkeypatch, extra):
+    monkeypatch.setenv("ATH_JS_CONTAINER_EXTRA_ARGS", extra)
+    with pytest.raises(ValueError):
+        js_sandbox._extra_args()
+
+
+def test_container_user_must_be_numeric_or_plain(monkeypatch, isolated_state):
+    monkeypatch.setitem(js_sandbox._STATE, "image", "ath-js-sandbox:1")
+    monkeypatch.setenv("ATH_JS_CONTAINER_USER", "root --privileged")
+    with pytest.raises(ValueError):
+        js_sandbox._container_argv("podman", "x")
+
+
+def test_container_backend_reports_missing_engine(monkeypatch, isolated_state):
+    monkeypatch.setenv("ATH_JS_ENGINE", "docker")
+    monkeypatch.setattr(js_sandbox.shutil, "which", lambda name: None)
+    reasons = []
+    assert js_sandbox._try_container(reasons) is False
+    assert any("no container engine" in r for r in reasons)
+
+
+def test_invalid_backend_and_engine_settings_fail_closed(monkeypatch, isolated_state):
+    monkeypatch.setenv("ATH_JS_BACKEND", "vm")
+    st = js_sandbox.status(force=True)
+    assert st["available"] is False and "ATH_JS_BACKEND" in st["reason"]
+    monkeypatch.setenv("ATH_JS_BACKEND", "auto")
+    monkeypatch.setenv("ATH_JS_ENGINE", "kubernetes")
+    with pytest.raises(ValueError):
+        js_sandbox._find_engine()
+
+
+@requires_container
+def test_container_backend_isolation_live():
+    assert status()["backend"] == "container"
+    checks = status()["checks"]
+    assert checks["interfaces"] == "loopback-only"
+    assert checks["fs_read"].startswith("denied")
+    assert checks["child_process"].startswith("denied")
+
+
+@requires_container
+def test_container_runs_phase_and_returns_result():
+    r = run_phase("post", "bru.setVar('k', 'v'); console.log('hi');", ctx={"vars": {}, "res": {"status": 200, "body": {}, "headers": {}}})
+    assert r["ok"] is True
+    assert r["vars"]["set"] == {"k": "v"}
+    assert "hi" in r["logs"]
+
+
+def test_image_build_inputs_hash_changes_with_runner(monkeypatch, tmp_path):
+    (tmp_path / "Dockerfile").write_text("FROM x\n")
+    (tmp_path / "sandbox_runner.js").write_text("a")
+    monkeypatch.setattr(js_sandbox, "JS_DIR", tmp_path)
+    first = js_sandbox._build_inputs_sha256()
+    (tmp_path / "sandbox_runner.js").write_text("b")
+    assert js_sandbox._build_inputs_sha256() != first

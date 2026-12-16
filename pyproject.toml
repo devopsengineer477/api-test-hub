@@ -41,7 +41,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-"ath.bruno" = ["js/*.js"]
+"ath.bruno" = ["js/*.js", "js/Dockerfile"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,31 @@
+meta {
+  name: Health
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/health
+  body: none
+  auth: none
+}
+
+headers {
+  X-Greeting: {{greeting}}
+}
+
+script:pre-request {
+  req.setHeader("X-Stamp", "js-" + bru.getVar("greeting"));
+  bru.setVar("stamp", "ok");
+}
+
+script:post-response {
+  bru.setVar("healthOk", res.body.ok);
+  console.log("status was", res.status);
+}
+
+tests {
+  test("returns 200", function() { expect(res.status).to.equal(200); });
+  test("has ok flag", function() { expect(res.body).to.have.property("ok", true); });
+  test("typo fails", function() { expect(res.body.nope).to.equal(1); });
+}

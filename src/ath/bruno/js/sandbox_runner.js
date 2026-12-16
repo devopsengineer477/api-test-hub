@@ -351,6 +351,15 @@ function selfTest(payload, done) {
     try { vm.runInContext("(function(){ return this.constructor.constructor('return 1')() })()", vm.createContext({})); return 'ALLOWED'; }
     catch (e) { return 'denied'; }
   })();
+  // Interfaces: only loopback may exist (true for `--network none` / a network namespace).
+  try {
+    const exposed = Object.entries(require('os').networkInterfaces())
+      .filter(([, addrs]) => (addrs || []).some((a) => !a.internal))
+      .map(([name]) => name);
+    checks.interfaces = exposed.length === 0 ? 'loopback-only' : 'exposed:' + exposed.join(',');
+  } catch (e) {
+    checks.interfaces = 'unknown';
+  }
   // Network: the parent listens on 127.0.0.1:<port>. Inside an isolated namespace the
   // connection must fail. If it succeeds, the sandbox is not isolated.
   const net = require('net');
