@@ -767,6 +767,11 @@ def _parse_text_block(content: str) -> str:
     # remove one trailing newline
     if s.endswith("\n"):
         s = s[:-1]
+    # Bru files indent text blocks by two spaces; strip that indent (as Bruno does)
+    lines = s.split("\n")
+    non_empty = [ln for ln in lines if ln.strip()]
+    if non_empty and all(ln.startswith("  ") for ln in non_empty):
+        s = "\n".join(ln[2:] if ln.strip() else "" for ln in lines)
     return s
 
 
@@ -799,17 +804,20 @@ def load_environment(path: str | Path) -> Dict[str, Any]:
     raw = data.get("raw_blocks", {})
     # simpler: extract quoted or bare names from raw
     secrets = []
-    for content in raw.get("vars:secret", []):
-        for line in content.split("\n"):
-            line = line.strip().rstrip(",")
-            if not line:
-                continue
-            if line.startswith("~"):
-                continue
-            # bare or quoted
-            name = line.strip('"').strip("'")
-            if name:
-                secrets.append(name)
+    # `vars:secret [ ... ]` is a list block (not `{}`), so scan the raw text for it
+    try:
+        _env_text = p.read_text(encoding="utf-8")
+    except Exception:
+        _env_text = ""
+    _sm = re.search(r"^vars:secret\s*\[(.*?)^\]", _env_text.replace("\r\n", "\n"), re.M | re.S)
+    for line in (_sm.group(1).split("\n") if _sm else []):
+        line = line.strip().rstrip(",")
+        if not line or line.startswith("~"):
+            continue
+        # bare or quoted
+        name = line.strip('"').strip("'")
+        if name:
+            secrets.append(name)
 
     return {
         "name": data.get("meta", {}).get("name") or p.stem,

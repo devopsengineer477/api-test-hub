@@ -1,0 +1,26 @@
+info:
+  name: AI Ask (Grounded)
+  type: http
+  seq: 6
+http:
+  method: POST
+  url: '{{baseUrl}}/api/ai/ask'
+  headers:
+  - name: Content-Type
+    value: application/json
+  - name: Accept
+    value: application/json
+  body:
+    type: json
+    data: "  {\n    \"question\": \"which service had contract violations?\",\n    \"top_k\": 3,\n    \"llm\": \"none\"\n\
+      \  }"
+  auth:
+    type: none
+runtime:
+  assertions:
+  - expression: res.status
+    operator: eq
+    value: '200'
+  - expression: res.body.ok
+    operator: eq
+    value: 'true'

@@ -905,9 +905,7 @@ def _redact_collection_for_ui(collection: Dict[str, Any]) -> Dict[str, Any]:
 
     clean_reqs = []
     for r in (out.get("requests") or []):
-        rr = dict(r)
-        rr.pop("scripts", None)
-        rr.pop("tests", None)
+        rr = dict(r)  # scripts/tests are sent so the Scripts/Tests editor can show and edit them
         auth = dict(rr.get("auth") or {})
         for k in list(auth.keys()):
             if k.lower() in ("token", "password", "value", "secret", "apikey", "api_key", "client_secret", "access_token", "refresh_token"):
@@ -1273,6 +1271,9 @@ def bruno_save(req: BrunoSaveRequest):
     collection = dict(collection)
     collection['name'] = name
 
+    # raw (unscrubbed) environments: fidelity mode keeps the original value for masked '***' entries
+    raw_envs = [dict(e) for e in (collection.get('environments') or []) if isinstance(e, dict)]
+
     # scrub masked secret placeholders from environments before writing
     envs = []
     for env in (collection.get('environments') or []):
@@ -1291,11 +1292,35 @@ def bruno_save(req: BrunoSaveRequest):
         envs.append(e)
     collection['environments'] = envs
 
+    # Fidelity mode: copy the original folder/zip and rewrite only edited files
+    src = Path(req.source_path).expanduser() if req.source_path else None
+    if src is not None and (src.is_dir() or (src.is_file() and src.suffix.lower() == '.zip')):
+        from ath.bruno.save_copy import save_collection_copy
+        try:
+            summary = save_collection_copy(src, {"requests": collection.get('requests') or [], "environments": raw_envs}, dest, name)
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"save failed: {e}")
+        out = dest
+        rel = str(out.resolve().relative_to(root)).replace('\\', '/')
+        return {
+            "ok": True,
+            "mode": "fidelity",
+            "name": name,
+            "saved_path": rel,
+            "absolute_path": str(out.resolve()),
+            "requests_count": len(collection.get('requests') or []),
+            "environments_count": len(collection.get('environments') or []),
+            "summary": summary,
+        }
+
     from ath.bruno.writer import write_collection_yaml
     out = write_collection_yaml(collection, dest, new_name=name)
     rel = str(out.resolve().relative_to(root)).replace('\\', '/')
     return {
         "ok": True,
+        "mode": "yaml-copy",
         "name": name,
         "saved_path": rel,
         "absolute_path": str(out.resolve()),

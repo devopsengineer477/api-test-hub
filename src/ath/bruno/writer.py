@@ -208,6 +208,9 @@ def environment_to_yaml(env: Dict[str, Any]) -> str:
     variables = []
     secrets = set(env.get('secrets') or [])
     for k, v in (env.get('variables') or {}).items():
+        # masked placeholders from the UI must never be written to disk
+        if v is None or str(v) in ('***', '***REDACTED***'):
+            v = ''
         item = {"name": str(k), "value": "" if v is None else str(v)}
         if k in secrets:
             item["secret"] = True
