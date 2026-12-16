@@ -15,6 +15,7 @@ import httpx
 from ath.http.redactor import Redactor
 from .parser import load_collection, load_environment
 from .script_lite import apply_pre_request_script_lite, apply_post_response_script_lite
+from .js_sandbox import JsSandboxUnavailable, run_phase as _js_run_phase, status as js_sandbox_status
 
 
 _VAR_RE = re.compile(r"\{\{\s*([^}]+?)\s*\}\}")
@@ -44,6 +45,19 @@ def _resolve_dynamic_var(key: str) -> str:
 
 
 
+def _var_to_text(v: Any) -> str:
+    """Interpolate a variable like Bruno/JS would: true/false/null in lowercase, objects as JSON."""
+    if isinstance(v, str):
+        return v
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (dict, list)):
+        return json.dumps(v)
+    return str(v)
+
+
 def _resolve_vars(value: Any, variables: Dict[str, Any]) -> Any:
     """Resolve {{var}} / {{process.env.X}} in strings recursively."""
     if isinstance(value, str):
@@ -57,8 +71,7 @@ def _resolve_vars(value: Any, variables: Dict[str, Any]) -> Any:
             if key.startswith("$"):
                 return _resolve_dynamic_var(key)
             if key in variables:
-                v = variables[key]
-                return str(v) if not isinstance(v, str) else v
+                return _var_to_text(variables[key])
             # nested like vars.name not supported; return original
             return m.group(0)
         # full-string replacement preserves non-string? no, keep string
@@ -360,6 +373,43 @@ def _safe_preview(value: Any, limit: int = 500) -> Any:
         return s
 
 
+def _js_body_value(body: Any, body_type: Optional[str], variables: Dict[str, Any]) -> Any:
+    """Body as the sandboxed script sees it: parsed JSON object for json bodies, else resolved text."""
+    if body is None or isinstance(body, dict):
+        return body
+    if not isinstance(body, str):
+        return body
+    text = _resolve_vars(body, variables)
+    if (body_type or "").lower() == "json":
+        try:
+            return json.loads(text)
+        except Exception:
+            return text
+    return text
+
+
+def _apply_js_vars(res: Dict[str, Any], variables: Dict[str, Any], extracted: Optional[Dict[str, Any]] = None) -> None:
+    vs = res.get("vars") or {}
+    es = res.get("env") or {}
+    for k in list(vs.get("deleted") or []) + list(es.get("deleted") or []):
+        variables.pop(k, None)
+    for k, v in {**(vs.get("set") or {}), **(es.get("set") or {})}.items():
+        variables[k] = v
+        if extracted is not None:
+            extracted[k] = v
+
+
+def _js_tests_to_assertions(res: Dict[str, Any], phase: str) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    if not res.get("ok"):
+        line = res.get("error_line")
+        msg = f"script error: {res.get('error')}" + (f" (line {line})" if line else "")
+        out.append({"expression": f"{phase} script", "operator": "js", "passed": False, "message": msg, "actual": None, "source": "js"})
+    for t in res.get("tests") or []:
+        out.append({"expression": str(t.get("name")), "operator": "js test", "passed": bool(t.get("passed")), "message": t.get("error"), "actual": None, "source": "js"})
+    return out
+
+
 class BrunoRunner:
     def __init__(self, redactor: Optional[Redactor] = None, timeout_seconds: float = 30.0):
         self.redactor = redactor or Redactor()
@@ -381,8 +431,13 @@ class BrunoRunner:
         auth_profile_default: Optional[str] = None,
         auth_profile_env: str = "default",
         request_auth_profiles: Optional[Dict[str, str]] = None,
+        execute_js: bool = False,  # run Bruno scripts/tests in the isolated JS sandbox (opt-in)
     ) -> Dict[str, Any]:
         started = time.time()
+        if execute_js and not dry_run:
+            st = js_sandbox_status()
+            if not st.get("available"):
+                raise JsSandboxUnavailable(f"JS execution refused (sandbox not available): {st.get('reason')}")
         collection = load_collection(collection_path)
         root = Path(collection["root"])
 
@@ -462,6 +517,7 @@ class BrunoRunner:
                 auth_profile_env=auth_profile_env,
                 collection_root=root,
                 dry_run=dry_run,
+                execute_js=execute_js,
             )
             results.append(result)
             status = result.get("status")
@@ -570,16 +626,56 @@ class BrunoRunner:
         auth_profile_env: str = "default",
         collection_root: Optional[Path] = None,
         dry_run: bool = False,
+        execute_js: bool = False,
     ) -> Dict[str, Any]:
         name = req.get("name")
         method = (req.get("method") or "GET").upper()
         url_raw = req.get("url") or ""
+        js_active = bool(execute_js) and not dry_run  # preview never runs scripts
+        js_notes: List[str] = []
+        js_logs: List[str] = []
+        js_pre_error: Optional[Dict[str, Any]] = None
+        js_pre_url: Optional[str] = None
+        js_pre_headers: Optional[Dict[str, str]] = None
+        js_pre_method: Optional[str] = None
+        js_pre_body: Any = None
+        js_pre_body_changed = False
 
         # Best-effort pre-request script-lite (no JS runtime): can set vars/headers
         pre_script = (req.get("scripts") or {}).get("pre_request")
         pre_lite_result = None
         pre_lite_headers: Dict[str, str] = {}
-        if pre_script:
+
+        # Pre-request JS (sandboxed). Runs before URL/header resolution so its changes are used.
+        if js_active and pre_script:
+            js_ctx_url = _resolve_vars(url_raw, variables)
+            js_ctx_headers = _merge_headers(
+                _resolve_vars_in_keyed_dict(collection_headers, variables),
+                _resolve_vars_in_keyed_dict(req.get("headers") or {}, variables),
+            )
+            js_ctx_body = _js_body_value(req.get("body"), req.get("body_type"), variables)
+            pre_res = _js_run_phase("pre", pre_script, ctx={
+                "vars": dict(variables),
+                "req": {"url": js_ctx_url, "method": method, "headers": js_ctx_headers, "body": js_ctx_body, "name": name},
+            })
+            js_logs.extend(pre_res.get("logs") or [])
+            _apply_js_vars(pre_res, variables)
+            if not pre_res.get("ok"):
+                js_pre_error = {"phase": "pre-request", "message": pre_res.get("error"), "line": pre_res.get("error_line")}
+            else:
+                jr = pre_res.get("req") or {}
+                if jr.get("url") is not None and str(jr.get("url")) != js_ctx_url:
+                    js_pre_url = str(jr.get("url"))
+                if jr.get("headers") is not None and {str(k): str(v) for k, v in (jr.get("headers") or {}).items()} != {str(k): str(v) for k, v in js_ctx_headers.items()}:
+                    js_pre_headers = {str(k): str(v) for k, v in (jr.get("headers") or {}).items()}
+                if jr.get("method") and str(jr.get("method")).upper() != method:
+                    js_pre_method = str(jr.get("method")).upper()
+                if jr.get("body") != js_ctx_body:
+                    js_pre_body_changed = True
+                    js_pre_body = jr.get("body")
+                js_notes.append("Pre-request script executed in JS sandbox.")
+                js_notes.extend(f"Pre-request script: unsupported API not available in sandbox: {u}" for u in (pre_res.get("unsupported") or []))
+        if pre_script and not js_active:
             pre_lite_result = apply_pre_request_script_lite(pre_script, variables=variables)
             for h in (pre_lite_result.get("applied_headers") or []):
                 hname = h.get("name")
@@ -587,14 +683,19 @@ class BrunoRunner:
                 if hname:
                     pre_lite_headers[str(hname)] = str(hval if hval is not None else "")
 
-        url = _resolve_vars(url_raw, variables)
+        if js_pre_method:
+            method = js_pre_method
+        url = _resolve_vars(js_pre_url if js_pre_url is not None else url_raw, variables)
 
         # headers: collection + request + pre-request-script-lite (request overrides collection; script-lite applies on top)
-        headers = _merge_headers(
-            _resolve_vars_in_keyed_dict(collection_headers, variables),
-            _resolve_vars_in_keyed_dict(req.get("headers") or {}, variables),
-            _resolve_vars_in_keyed_dict(pre_lite_headers, variables),
-        )
+        if js_pre_headers is not None:
+            headers = dict(js_pre_headers)  # JS saw the resolved collection+request headers and returned the final set
+        else:
+            headers = _merge_headers(
+                _resolve_vars_in_keyed_dict(collection_headers, variables),
+                _resolve_vars_in_keyed_dict(req.get("headers") or {}, variables),
+                _resolve_vars_in_keyed_dict(pre_lite_headers, variables),
+            )
         params = _resolve_vars_in_keyed_dict(req.get("params") or {}, variables)
 
         # auth
@@ -634,6 +735,12 @@ class BrunoRunner:
         # body
         body = req.get("body")
         body_type = req.get("body_type")
+        if js_pre_body_changed:
+            if isinstance(js_pre_body, (dict, list)):
+                body = json.dumps(js_pre_body)
+                body_type = "json"
+            else:
+                body = None if js_pre_body is None else str(js_pre_body)
         body_graphql_vars = req.get("body_graphql_vars")
         json_body, form_data, body_note = _parse_body(body, body_type, variables)
         content_body = None
@@ -721,10 +828,14 @@ class BrunoRunner:
             if not av and not ah and not un:
                 # had a script block but nothing recognized
                 notes.append("Pre-request script present but not executed (no JS runtime); no supported script-lite patterns found.")
-        elif (req.get("scripts") or {}).get("pre_request"):
+        elif (req.get("scripts") or {}).get("pre_request") and not js_active:
             notes.append("Pre-request script present but not executed in MVP.")
         if req.get("has_assertions"):
             notes.append("Bru assertions evaluated (MVP).")
+
+        notes.extend(js_notes)
+        if execute_js and dry_run and ((req.get("scripts") or {}).get("pre_request") or (req.get("scripts") or {}).get("post_response") or req.get("tests")):
+            notes.append("JS scripts are not executed in preview (dry-run).")
 
         # Do not send secrets in logs; but we need to make request
         # Prepare request
@@ -742,6 +853,14 @@ class BrunoRunner:
             "auth_source": auth_source,
             "auth_profile": mapped_profile_used,
         }
+
+        if js_pre_error:
+            # a failing pre-request script stops the request (Bruno semantics); nothing is sent
+            result["status"] = "failed"
+            result["error"] = f"pre-request script error: {js_pre_error.get('message')}" + (f" (line {js_pre_error.get('line')})" if js_pre_error.get("line") else "")
+            if js_logs:
+                result["script_logs"] = js_logs[:50]
+            return result
 
         if not url:
             result["error"] = "Missing URL"
@@ -856,10 +975,36 @@ class BrunoRunner:
                     if vv is not None:
                         variables[vk] = vv
 
-            # Best-effort post-response script-lite (no JS runtime)
+            # Post-response + tests JS (sandboxed). Declarative vars were applied above.
             post_script = (req.get("scripts") or {}).get("post_response")
+            tests_script = req.get("tests")
+            js_post_assertions: List[Dict[str, Any]] = []
+            if js_active and (post_script or tests_script):
+                ctx_res = {
+                    "status": resp.status_code,
+                    "statusText": getattr(resp, "reason_phrase", "") or "",
+                    "headers": {str(k): str(v) for k, v in list(resp.headers.items())[:80]},
+                    "body": resp_json if resp_json is not None else (resp_text[:200000] if resp_text else None),
+                    "responseTime": round(duration_ms, 2),
+                }
+                ctx_req = {"url": url, "method": method, "headers": dict(headers), "body": None, "name": name}
+                if post_script:
+                    post_res = _js_run_phase("post", post_script, ctx={"vars": dict(variables), "res": ctx_res, "req": ctx_req})
+                    js_logs.extend(post_res.get("logs") or [])
+                    _apply_js_vars(post_res, variables, extracted_vars)
+                    js_post_assertions.extend(_js_tests_to_assertions(post_res, "post-response"))
+                    js_notes.extend(f"Post-response script: unsupported API not available in sandbox: {u}" for u in (post_res.get("unsupported") or []))
+                if tests_script:
+                    tests_res = _js_run_phase("tests", tests_script, ctx={"vars": dict(variables), "res": ctx_res, "req": ctx_req})
+                    js_logs.extend(tests_res.get("logs") or [])
+                    _apply_js_vars(tests_res, variables, extracted_vars)
+                    js_post_assertions.extend(_js_tests_to_assertions(tests_res, "tests"))
+                    js_notes.extend(f"Tests: unsupported API not available in sandbox: {u}" for u in (tests_res.get("unsupported") or []))
+                js_notes.append(f"Post-response/tests executed in JS sandbox ({len(js_post_assertions)} check(s)).")
+
+            # Best-effort post-response script-lite (no JS runtime); skipped when JS runs
             post_lite_result = None
-            if post_script:
+            if post_script and not js_active:
                 post_lite_result = apply_post_response_script_lite(post_script, variables=variables, resp=resp, resp_json=resp_json)
                 for k, v in (post_lite_result.get("extracted_vars") or {}).items():
                     extracted_vars[k] = v
@@ -867,9 +1012,8 @@ class BrunoRunner:
                         variables[k] = v
 
             # Best-effort tests-block script-lite (no JS runtime) - parse simple expect() checks
-            tests_script = req.get("tests")
             tests_lite_result = None
-            if tests_script:
+            if tests_script and not js_active:
                 tests_lite_result = apply_post_response_script_lite(tests_script, variables=variables, resp=resp, resp_json=resp_json)
                 for k, v in (tests_lite_result.get("extracted_vars") or {}).items():
                     extracted_vars[k] = v
@@ -880,6 +1024,9 @@ class BrunoRunner:
             assertion_results = []
             if req.get("assertions"):
                 assertion_results = _eval_simple_assertions(req.get("assertions") or [], resp, resp_json)
+
+            if js_post_assertions:
+                assertion_results.extend(js_post_assertions)
 
             # append script-lite test results (from post-response script and tests block)
             script_lite_tests = []
@@ -903,7 +1050,7 @@ class BrunoRunner:
                     notes.append(f"Post-response script-lite: {un} unsupported line(s) not executed.")
                 if not parts and not un:
                     notes.append("Post-response script present but not executed (no JS runtime); no supported script-lite patterns found.")
-            elif req.get("has_scripts") and (req.get("scripts") or {}).get("post_response"):
+            elif req.get("has_scripts") and (req.get("scripts") or {}).get("post_response") and not js_active:
                 notes.append("Post-response script present but not executed in MVP.")
 
             if tests_lite_result:
@@ -919,7 +1066,7 @@ class BrunoRunner:
                     notes.append(f"Tests script-lite: {un} unsupported line(s) not executed.")
                 if not parts and not un:
                     notes.append("Bruno 'tests' script present but not executed (no JS runtime); no supported script-lite patterns found.")
-            elif req.get("has_tests"):
+            elif req.get("has_tests") and not js_active:
                 notes.append("Bruno 'tests' script present but not executed in MVP.")
 
             # determine pass/fail
@@ -933,6 +1080,8 @@ class BrunoRunner:
 
             result["status"] = "passed" if passed else "failed"
             result["assertions"] = assertion_results
+            if js_logs:
+                result["script_logs"] = js_logs[:50]
             result["extracted_vars"] = {k: ("***REDACTED***" if self.redactor._is_sensitive_name(k) else _safe_preview(v, 200)) for k, v in (extracted_vars or {}).items()}
             if extracted_vars:
                 notes.append(f"Extracted post-response vars: {', '.join(extracted_vars.keys())}")

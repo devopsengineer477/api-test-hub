@@ -252,6 +252,9 @@ class BrunoLoadRequest(BaseModel):
     path: str
 
 
+from ath.bruno.js_sandbox import JsSandboxUnavailable, status as js_sandbox_status
+
+
 class BrunoRunRequest(BaseModel):
     path: str
     environment: Optional[str] = None
@@ -266,6 +269,8 @@ class BrunoRunRequest(BaseModel):
     auth_profile_env: str = "default"               # env for broker profile resolution
     auth_broker_config: str = "config/auth.yaml"   # broker config path
     request_auth_profiles: Dict[str, str] = Field(default_factory=dict)  # rel_path/name -> profile
+    # Run Bruno pre-request/post-response/tests scripts in the isolated JS sandbox (opt-in, default off)
+    execute_js: bool = False
 
 
 # ---------- basic ----------
@@ -1145,6 +1150,11 @@ def bruno_preview(req: BrunoRunRequest):
     return bruno_run(req)
 
 
+@app.get("/api/bruno/js-sandbox")
+def bruno_js_sandbox_status():
+    return js_sandbox_status()
+
+
 @app.post("/api/bruno/run")
 def bruno_run(req: BrunoRunRequest):
     p = _resolve_user_path(req.path)
@@ -1174,7 +1184,10 @@ def bruno_run(req: BrunoRunRequest):
             auth_profile_default=req.auth_profile,
             auth_profile_env=req.auth_profile_env or "default",
             request_auth_profiles=req.request_auth_profiles or None,
+            execute_js=bool(req.execute_js),
         )
+    except JsSandboxUnavailable as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         return {"ok": False, "error": str(e), "type": e.__class__.__name__, "traceback": traceback.format_exc(limit=5)}
 

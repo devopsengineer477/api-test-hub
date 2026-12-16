@@ -643,6 +643,11 @@ function BrunoPage() {
   const [selected, setSelected] = useState({}) // rel_path -> bool
   const [selectAll, setSelectAll] = useState(true)
   const [stopOnFail, setStopOnFail] = useState(false)
+  const [executeJs, setExecuteJs] = useState(false)
+  const [jsSandbox, setJsSandbox] = useState(null)
+  useEffect(() => {
+    api.get('/api/bruno/js-sandbox').then(setJsSandbox).catch(() => setJsSandbox({ available: false, reason: 'status unavailable' }))
+  }, [])
   const [timeoutSeconds, setTimeoutSeconds] = useState(30)
   const [runResult, setRunResult] = useState(null)
   const [expanded, setExpanded] = useState({})
@@ -904,6 +909,7 @@ function BrunoPage() {
         stop_on_fail: stopOnFail,
         timeout_seconds: Number(timeoutSeconds) || 30,
         dry_run: dryRun || undefined,
+        execute_js: (executeJs && !dryRun) || undefined,
         auth_profile: authProfileDefault || undefined,
         auth_profile_env: authProfileEnv || 'default',
         auth_broker_config: 'config/auth.yaml',
@@ -1016,7 +1022,7 @@ function BrunoPage() {
               <button className="btn btn-primary" onClick={loadCollection} disabled={loading}>{loading ? 'Loading...' : 'Load collection'}</button>
             </div>
           </div>
-          <div className="small muted mt-8">Script-lite (no JS runtime): declarative <code>assert</code> and <code>vars:post-response</code> are supported; common script patterns are best-effort parsed (<code>bru.setVar/getVar</code>, <code>req.setHeader</code>, simple <code>expect(...)</code> tests). Unsupported JS lines are reported, not executed. Collection/folder inheritance is applied. Auth comes from Bruno auth or an optional Auth Broker profile mapping.</div>
+          <div className="small muted mt-8">Optional JS sandbox: enable <em>Run scripts in JS sandbox</em> to execute pre-request, post-response and tests JavaScript (isolated: no network, no filesystem; disabled when isolation is unavailable). Default (off) uses script-lite. Script-lite (no JS runtime): declarative <code>assert</code> and <code>vars:post-response</code> are supported; common script patterns are best-effort parsed (<code>bru.setVar/getVar</code>, <code>req.setHeader</code>, simple <code>expect(...)</code> tests). Unsupported JS lines are reported, not executed. Collection/folder inheritance is applied. Auth comes from Bruno auth or an optional Auth Broker profile mapping.</div>
         </div>
       </div>
 
@@ -1208,6 +1214,13 @@ function BrunoPage() {
                   <label className="small" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <input type="checkbox" checked={stopOnFail} onChange={e => setStopOnFail(e.target.checked)} />
                     Stop on first failure/error
+                  </label>
+                  <label className="small" title="Runs pre-request, post-response and tests JavaScript in an isolated process: no network, no filesystem, empty environment, timeouts. Only enable for trusted collections." style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input type="checkbox" checked={executeJs} disabled={!jsSandbox?.available} onChange={e => setExecuteJs(e.target.checked)} />
+                    Run scripts in JS sandbox
+                    {jsSandbox
+                      ? (jsSandbox.available ? <span className="muted">(isolated: no network, no filesystem)</span> : <span style={{ color: 'var(--danger, #b00020)' }}>unavailable: {jsSandbox.reason}</span>)
+                      : <span className="muted">(checking sandbox…)</span>}
                   </label>
                   <span className="small muted">{requests.filter(r => selected[r.rel_path || r.name]).length}/{requests.length} selected</span>
                 </div>
@@ -1531,7 +1544,7 @@ function BrunoPage() {
                                   const hasTests = !!r.tests
                                   return (
                                   <div>
-                                    <div className="small muted mb-8">Script-lite runs common patterns (set/get var, simple assertions, header set). Full JS runtime is not executed.</div>
+                                    <div className="small muted mb-8">{executeJs ? 'JS sandbox is enabled for runs: scripts execute in an isolated process (no network, no filesystem).' : 'Script-lite runs common patterns (set/get var, simple assertions, header set). Enable "Run scripts in JS sandbox" for full JavaScript.'}</div>
                                     <div className="tabs" style={{ marginBottom: 10, paddingLeft: 0, paddingRight: 0, background: 'transparent' }}>
                                       {[
                                         { id: 'pre', label: `Pre-request${hasPre ? ' •' : ''}` },

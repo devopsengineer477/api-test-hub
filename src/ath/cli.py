@@ -706,6 +706,16 @@ def cmd_bruno_presets_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _bruno_report_ok(report: dict) -> bool:
+    """A run passes only if the run completed AND no request failed or errored (dry-run excluded)."""
+    if not report.get("ok"):
+        return False
+    if report.get("dry_run"):
+        return True
+    c = report.get("counts") or {}
+    return int(c.get("failed", 0) or 0) == 0 and int(c.get("error", 0) or 0) == 0
+
+
 def cmd_bruno_run(args: argparse.Namespace) -> int:
     from .bruno.runner import BrunoRunner
     from .bruno.parser import load_collection
@@ -752,6 +762,13 @@ def cmd_bruno_run(args: argparse.Namespace) -> int:
     coll = load_collection(args.path)
     selected = args.select or None
 
+    if getattr(args, "execute_js", False) and not getattr(args, "dry_run", False):
+        from .bruno.js_sandbox import status as _js_status
+        _st = _js_status()
+        if not _st.get("available"):
+            print(f"JS execution refused: sandbox not available: {_st.get('reason')}")
+            return 2
+
     runner = BrunoRunner(redactor=Redactor(), timeout_seconds=args.timeout)
     report = runner.run_collection(
         args.path,
@@ -766,6 +783,7 @@ def cmd_bruno_run(args: argparse.Namespace) -> int:
         auth_profile_default=auth_profile_default,
         auth_profile_env=auth_profile_env,
         request_auth_profiles=request_auth_profiles or None,
+        execute_js=bool(getattr(args, "execute_js", False)),
     )
 
     # Save report
@@ -814,7 +832,7 @@ def cmd_bruno_run(args: argparse.Namespace) -> int:
         if isinstance(coll_name, dict):
             coll_name = coll_name.get('name') or coll_name.get('path')
         lines.append(f"Collection: {coll_name}")
-        status_label = 'DRY-RUN' if report.get('dry_run') else ('PASS' if report.get('ok') else 'FAIL')
+        status_label = 'DRY-RUN' if report.get('dry_run') else ('PASS' if _bruno_report_ok(report) else 'FAIL')
         lines.append(f"Status: {status_label}")
         c = report.get('counts') or {}
         if report.get('dry_run'):
@@ -841,7 +859,7 @@ def cmd_bruno_run(args: argparse.Namespace) -> int:
     else:
         _print_json(report)
 
-    return 0 if report.get("ok") else 1
+    return 0 if _bruno_report_ok(report) else 1
 
 
 def cmd_ui(args: argparse.Namespace) -> int:
@@ -1074,6 +1092,7 @@ def build_parser() -> argparse.ArgumentParser:
     brun.add_argument("--md-out", default=None, help="Write Markdown report to this path")
     brun.add_argument("--dry-run", action="store_true", help="Resolve/preview requests without sending HTTP (no response/assertion execution)")
     brun.add_argument("--format", choices=["json", "summary"], default="summary", help="Console output format")
+    brun.add_argument("--execute-js", action="store_true", help="Run Bruno pre-request/post-response/tests scripts in the isolated JS sandbox (no network, no filesystem). Opt-in; only for trusted collections.")
     brun.set_defaults(func=cmd_bruno_run)
 
     bpresets = bruno_sub.add_parser("presets", help="List saved Bruno→Auth Broker mapping presets")
