@@ -35,6 +35,13 @@ function errLine(e, phase) {
   return m ? Number(m[1]) : null;
 }
 
+// JSON-safe copy of a checked value, so the report can show "Actual" for passing tests too.
+function reportValue(v) {
+  if (v === undefined) return null;
+  if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v;
+  try { return JSON.parse(JSON.stringify(v)); } catch (e) { return String(v); }
+}
+
 function show(v) {
   try {
     const s = typeof v === 'string' ? JSON.stringify(v) : JSON.stringify(v);
@@ -73,6 +80,8 @@ function run(payload) {
     envDeleted: [],
     logs: [],
     tests: [],
+    lastChecked: undefined,
+    hasChecked: false,
     unsupported: [],
   };
 
@@ -173,15 +182,21 @@ function run(payload) {
   // ---- tests / expect ----
   const test = (name, fn) => {
     const label = String(name);
+    state.hasChecked = false;
+    state.lastChecked = undefined;
+    const withActual = (entry) => {
+      if (state.hasChecked) entry.actual = reportValue(state.lastChecked);
+      return entry;
+    };
     try {
       const r = fn();
       if (r && typeof r.then === 'function') {
         state.tests.push({ name: label, passed: false, error: 'async tests are not supported in the JS sandbox' });
         return;
       }
-      state.tests.push({ name: label, passed: true, error: null });
+      state.tests.push(withActual({ name: label, passed: true, error: null }));
     } catch (e) {
-      state.tests.push({ name: label, passed: false, error: errText(e) });
+      state.tests.push(withActual({ name: label, passed: false, error: errText(e) }));
     }
   };
 
@@ -268,7 +283,7 @@ function run(payload) {
     }
     return api;
   };
-  const expect = (actual) => makeExpect(actual, false);
+  const expect = (actual) => { state.lastChecked = actual; state.hasChecked = true; return makeExpect(actual, false); };
 
   // ---- console ----
   const consoleObj = {

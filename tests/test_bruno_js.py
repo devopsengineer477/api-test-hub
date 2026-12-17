@@ -325,3 +325,30 @@ def test_image_build_inputs_hash_changes_with_runner(monkeypatch, tmp_path):
     first = js_sandbox._build_inputs_sha256()
     (tmp_path / "sandbox_runner.js").write_text("b")
     assert js_sandbox._build_inputs_sha256() != first
+
+
+def test_js_test_entries_map_checked_value_to_assertion_actual():
+    from ath.bruno.runner import _js_tests_to_assertions
+    res = {"ok": True, "tests": [{"name": "t", "passed": True, "error": None, "actual": "scope1 scope2 scope3"}]}
+    out = _js_tests_to_assertions(res, "tests")
+    assert out[0]["passed"] is True
+    assert out[0]["actual"] == "scope1 scope2 scope3"
+
+
+@requires_sandbox
+def test_js_pass_and_fail_report_the_checked_value():
+    ctx = {"vars": {}, "res": {"status": 200, "body": {"scope": "scope1 scope2 scope3"}, "headers": {}}, "req": {"headers": {}}}
+    ok = run_phase("tests", 'test("pass", function(){ expect(res.body.scope || "").to.contain("scope1"); });', ctx=ctx)
+    assert ok["tests"][0]["passed"] is True
+    assert ok["tests"][0]["actual"] == "scope1 scope2 scope3"
+    bad = run_phase("tests", 'test("fail", function(){ expect(res.body.scope || "").to.contain("scope9"); });', ctx=ctx)
+    assert bad["tests"][0]["passed"] is False
+    assert "scope9" in bad["tests"][0]["error"]
+
+
+@requires_sandbox
+def test_js_malformed_test_fails_instead_of_passing():
+    ctx = {"vars": {}, "res": {"status": 200, "body": {"scope": "x"}, "headers": {}}, "req": {"headers": {}}}
+    r = run_phase("tests", 'test("tests scope", function(){ except(res.body.scope || "")to.contain(scope1"};});', ctx=ctx)
+    assert r["ok"] is False
+    assert r["tests"] == []

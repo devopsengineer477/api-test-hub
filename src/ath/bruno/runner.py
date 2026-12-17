@@ -406,7 +406,7 @@ def _js_tests_to_assertions(res: Dict[str, Any], phase: str) -> List[Dict[str, A
         msg = f"script error: {res.get('error')}" + (f" (line {line})" if line else "")
         out.append({"expression": f"{phase} script", "operator": "js", "passed": False, "message": msg, "actual": None, "source": "js"})
     for t in res.get("tests") or []:
-        out.append({"expression": str(t.get("name")), "operator": "js test", "passed": bool(t.get("passed")), "message": t.get("error"), "actual": None, "source": "js"})
+        out.append({"expression": str(t.get("name")), "operator": "js test", "passed": bool(t.get("passed")), "message": t.get("error"), "actual": t.get("actual"), "source": "js"})
     return out
 
 
