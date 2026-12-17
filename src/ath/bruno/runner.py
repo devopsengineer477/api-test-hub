@@ -83,6 +83,27 @@ def _resolve_vars(value: Any, variables: Dict[str, Any]) -> Any:
     return value
 
 
+def _substitute_path_params(url: str, path_params: Dict[str, Any]) -> str:
+    """Fill Bruno path placeholders (`/users/:id`) from params:path. Unknown placeholders are left as-is.
+
+    Only the path part is changed: the scheme (`http:`), host/port and query string are not touched.
+    """
+    if not path_params or ":" not in url:
+        return url
+    from urllib.parse import quote
+    head, sep, query = url.partition("?")
+
+    def repl(m):
+        name = m.group(1)
+        if name not in path_params:
+            return m.group(0)
+        return quote(str(path_params[name]), safe="")
+
+    # a placeholder is `:name` right after a `/`, so `http:` and `host:8080` are not matched
+    head = re.sub(r"(?<=/):([A-Za-z_][A-Za-z0-9_]*)", repl, head)
+    return head + sep + query
+
+
 def _resolve_vars_in_keyed_dict(d: Dict[str, str], variables: Dict[str, Any]) -> Dict[str, str]:
     out = {}
     for k, v in (d or {}).items():
@@ -686,6 +707,7 @@ class BrunoRunner:
         if js_pre_method:
             method = js_pre_method
         url = _resolve_vars(js_pre_url if js_pre_url is not None else url_raw, variables)
+        url = _substitute_path_params(url, _resolve_vars_in_keyed_dict(req.get("path_params") or {}, variables))
 
         # headers: collection + request + pre-request-script-lite (request overrides collection; script-lite applies on top)
         if js_pre_headers is not None:

@@ -79,6 +79,8 @@ def request_to_bru(req: Dict[str, Any]) -> str:
         blocks.append(_dict_block("headers", req["headers"]))
     if req.get("params"):
         blocks.append(_dict_block("params:query", req["params"]))
+    if req.get("path_params"):
+        blocks.append(_dict_block("params:path", req["path_params"]))
 
     # body
     if body_type in ("form-urlencoded", "multipart-form"):

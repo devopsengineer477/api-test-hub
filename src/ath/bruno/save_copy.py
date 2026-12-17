@@ -37,7 +37,7 @@ from .writer import environment_to_yaml, request_to_yaml
 
 MASKED = {"***", "***REDACTED***"}
 SCALAR_FIELDS = ["name", "seq", "method", "url", "body_mode", "body_type", "body", "body_graphql_vars", "auth_mode", "docs", "tests"]
-DICT_FIELDS = ["headers", "params", "vars", "vars_post_response", "body_form"]
+DICT_FIELDS = ["headers", "params", "path_params", "vars", "vars_post_response", "body_form"]
 WHOLE_FIELDS = ["auth", "scripts", "assertions"]
 
 

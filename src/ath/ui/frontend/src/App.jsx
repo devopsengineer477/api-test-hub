@@ -1647,6 +1647,39 @@ function BrunoPage() {
                                   </div>
                                 )}
 
+                                {activeTab === 'params' && (
+                                  <div>
+                                    <div className="small muted mb-8">Path parameters (from :name in the URL)</div>
+                                    {(() => {
+                                      const names = ((r.url || '').split('?')[0].match(/(?<=\/):[A-Za-z_]\w*/g) || []).map(x => x.slice(1))
+                                      const missing = names.filter(n => !Object.prototype.hasOwnProperty.call(r.path_params || {}, n))
+                                      return names.length > 0 && missing.length > 0 ? <div className="small mt-8" style={{ color: 'var(--red)' }}>URL placeholders without a value: {missing.map(n => ':' + n).join(', ')}</div> : null
+                                    })()}
+                                    {isEditing ? (
+                                      <div>
+                                        <div className="table-wrap">
+                                          <table>
+                                            <thead><tr><th>Name</th><th>Value</th><th style={{width:60}}></th></tr></thead>
+                                            <tbody>
+                                              {kvRows(r.path_params).map(([k,v], i) => (
+                                                <tr key={i}>
+                                                  <td><input type="text" value={k} onChange={e => setKV('path_params', k, e.target.value, v)} style={{ width:'100%', fontSize:12, padding:'6px 8px' }} /></td>
+                                                  <td><input type="text" value={String(v ?? '')} onChange={e => setKV('path_params', k, k, e.target.value)} style={{ width:'100%', fontSize:12, padding:'6px 8px' }} /></td>
+                                                  <td><button className="btn btn-sm" onClick={() => delKV('path_params', k)}>✕</button></td>
+                                                </tr>
+                                              ))}
+                                              {kvRows(r.path_params).length === 0 && <tr><td colSpan="3" className="small muted">No path params.</td></tr>}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                        <button className="btn btn-sm mt-8" onClick={() => addKV('path_params')}>+ Add param</button>
+                                      </div>
+                                    ) : (
+                                      r.path_params && Object.keys(r.path_params).length > 0 ? <JsonBlock value={r.path_params} maxHeight={220} /> : <div className="small muted">(no path params)</div>
+                                    )}
+                                  </div>
+                                )}
+
                                 {activeTab === 'headers' && (
                                   <div>
                                     <div className="small muted mb-8">Request headers</div>

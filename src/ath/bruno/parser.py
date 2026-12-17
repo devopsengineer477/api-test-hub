@@ -368,6 +368,17 @@ def _normalize_yaml_request_data(data: Dict[str, Any]) -> Dict[str, Any]:
             if not has_typed:
                 params = _yaml_kv_list_to_dict(params_raw)
 
+    # path params (URL segments like /users/:id): {path: {...}} / {path: [...]} or list items with type: path
+    path_params: Dict[str, str] = {}
+    if isinstance(params_raw, dict):
+        pth = params_raw.get('path')
+        if isinstance(pth, dict):
+            path_params = {str(k): str(v) for k, v in pth.items() if not isinstance(v, (dict, list))}
+        elif isinstance(pth, list):
+            path_params = _yaml_kv_list_to_dict(pth)
+    elif isinstance(params_raw, list):
+        path_params = _yaml_kv_list_to_dict(params_raw, type_filter='path')
+
     body_mode, body_type, body, body_form, body_graphql_vars = _normalize_yaml_body(_pick('body'))
 
     auth_raw = _pick('auth')
@@ -424,6 +435,7 @@ def _normalize_yaml_request_data(data: Dict[str, Any]) -> Dict[str, Any]:
         'auth_mode': auth_mode or 'inherit',
         'headers': headers,
         'params': params,
+        'path_params': path_params,
         'body': body,
         'body_form': body_form or {},
         'body_graphql_vars': body_graphql_vars,
@@ -613,6 +625,7 @@ def parse_bru_text(text: str) -> Dict[str, Any]:
         "auth_mode": "inherit",
         "headers": {},
         "params": {},
+        "path_params": {},
         "body": None,
         "body_form": {},
         "auth": {},
@@ -640,6 +653,8 @@ def parse_bru_text(text: str) -> Dict[str, Any]:
             out["headers"] = _parse_dict_block(content)
         elif lname == "params:query":
             out["params"] = _parse_dict_block(content)
+        elif lname == "params:path":
+            out["path_params"] = _parse_dict_block(content)
         elif lname.startswith("auth:"):
             auth_type = lname.split(":", 1)[1]
             out["auth"] = {"type": auth_type, **_parse_dict_block(content)}
@@ -831,7 +846,7 @@ def _merge_defaults(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str,
     # Merge folder/request settings over base defaults (headers/params/vars/auth).
     out = dict(base)
     # dict-merge fields
-    for key in ("headers", "params", "vars", "body_form"):
+    for key in ("headers", "params", "path_params", "vars", "body_form"):
         merged = dict(base.get(key) or {})
         merged.update(override.get(key) or {})
         out[key] = merged
@@ -1167,6 +1182,7 @@ def _normalize_request(req: Dict[str, Any], root: Path) -> Dict[str, Any]:
         "auth_mode": req.get("auth_mode", "inherit"),
         "headers": req.get("headers") or {},
         "params": req.get("params") or {},
+        "path_params": req.get("path_params") or {},
         "body": req.get("body"),
         "body_form": req.get("body_form") or {},
         "body_graphql_vars": req.get("body_graphql_vars"),

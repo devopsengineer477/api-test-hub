@@ -31,7 +31,7 @@ def _headers_to_yaml(headers: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def _params_to_yaml(params: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _params_to_yaml(params: Dict[str, Any], kind: str = "query") -> List[Dict[str, Any]]:
     out = []
     for k, v in (params or {}).items():
         if k is None:
@@ -39,7 +39,7 @@ def _params_to_yaml(params: Dict[str, Any]) -> List[Dict[str, Any]]:
         ks = str(k)
         if ks.startswith('~'):
             continue
-        out.append({"name": ks, "value": "" if v is None else str(v), "type": "query"})
+        out.append({"name": ks, "value": "" if v is None else str(v), "type": kind})
     return out
 
 
@@ -161,7 +161,7 @@ def request_to_yaml(req: Dict[str, Any]) -> str:
     headers = _headers_to_yaml(req.get('headers') or {})
     if headers:
         http['headers'] = headers
-    params = _params_to_yaml(req.get('params') or {})
+    params = _params_to_yaml(req.get('params') or {}) + _params_to_yaml(req.get('path_params') or {}, "path")
     if params:
         http['params'] = params
     body = _body_to_yaml(req)
