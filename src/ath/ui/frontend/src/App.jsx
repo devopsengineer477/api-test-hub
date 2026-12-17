@@ -668,6 +668,7 @@ function BrunoPage() {
   const [requestAuthProfiles, setRequestAuthProfiles] = useState({}) // key -> profile
   // Run history
   const [brunoReports, setBrunoReports] = useState([])
+  const [recentCollections, setRecentCollections] = useState([])
   const [reportsLoading, setReportsLoading] = useState(false)
   // Mapping presets
   const [mappingPresets, setMappingPresets] = useState([])
@@ -706,14 +707,65 @@ function BrunoPage() {
       } catch (e) { /* ignore */ }
     })()
     loadBrunoReports()
+    loadRecentCollections()
     loadMappingPresets()
   }, [])
 
-  const loadCollection = async () => {
-    if (!collectionPath.trim()) { setErr('Enter a Bruno collection path (folder, .bru/.yml, or .zip).'); return }
+  const loadRecentCollections = async () => {
+    try {
+      const r = await api.get('/api/bruno/recent')
+      setRecentCollections(r.collections || [])
+    } catch (e) { /* the list is optional */ }
+  }
+
+  const removeRecentCollection = async (path) => {
+    try {
+      await api.post('/api/bruno/recent/remove', { path })
+      loadRecentCollections()
+    } catch (e) { setErr(e.message) }
+  }
+
+  // Re-run a previously loaded collection: load it (to get its environments), then run it.
+  // Uses the saved environment (or the first one). Values typed into the environment editor are not kept.
+  const runRecentCollection = async (entry) => {
+    setRunning(true); setErr(null); setMsg(null); setRunResult(null); setExpanded({})
+    try {
+      const lr = await api.post('/api/bruno/load', { path: entry.path })
+      const envs = lr.collection?.environments || []
+      const env = (entry.last_env && envs.some(e => e.name === entry.last_env)) ? entry.last_env : (envs[0]?.name || undefined)
+      const r = await api.post('/api/bruno/run', {
+        path: entry.path,
+        environment: env,
+        execute_js: executeJs || undefined,
+        timeout_seconds: Number(timeoutSeconds) || 30,
+        stop_on_fail: stopOnFail,
+        auth_profile_env: authProfileEnv || 'default',
+        auth_broker_config: 'config/auth.yaml',
+      })
+      setRunResult(r)
+      if (r.ok) {
+        setMsg(`Re-ran \"${entry.name}\": ${r.counts?.passed || 0} passed, ${r.counts?.failed || 0} failed, ${r.counts?.error || 0} error(s).`)
+        loadBrunoReports()
+      } else {
+        setErr(r.error || 'Run failed')
+      }
+      setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setRunning(false)
+      loadRecentCollections()
+    }
+  }
+
+  const loadCollection = async (override) => {
+    const target = (typeof override === 'string' ? override : collectionPath).trim()
+    if (!target) { setErr('Enter a Bruno collection path (folder, .bru/.yml, or .zip).'); return }
+    if (typeof override === 'string') setCollectionPath(target)
     setLoading(true); setErr(null); setMsg(null); setRunResult(null)
     try {
-      const r = await api.post('/api/bruno/load', { path: collectionPath.trim() })
+      const r = await api.post('/api/bruno/load', { path: target })
+      loadRecentCollections()
       setCollection(r.collection)
       const reqs = r.collection?.requests || []
       // editable draft copy (used for edits + save-as)
@@ -1186,6 +1238,34 @@ function BrunoPage() {
             </div>
           </div>
           <div className="small muted mt-8">Optional JS sandbox: enable <em>Run scripts in JS sandbox</em> to execute pre-request, post-response and tests JavaScript (isolated: no network, no filesystem; disabled when isolation is unavailable). Default (off) uses script-lite. Script-lite (no JS runtime): declarative <code>assert</code> and <code>vars:post-response</code> are supported; common script patterns are best-effort parsed (<code>bru.setVar/getVar</code>, <code>req.setHeader</code>, simple <code>expect(...)</code> tests). Unsupported JS lines are reported, not executed. Collection/folder inheritance is applied. Auth comes from Bruno auth or an optional Auth Broker profile mapping.</div>
+          <div style={{ marginTop: 16 }}>
+            <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Previously loaded collections</div>
+            {recentCollections.length === 0 ? (
+              <div className="small muted">None yet. Collections you load or run are listed here so you can re-run them.</div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Collection</th><th>Path</th><th>Last used</th><th>Env</th><th></th></tr></thead>
+                  <tbody>
+                    {recentCollections.map((c) => (
+                      <tr key={c.path}>
+                        <td className="small" style={{ fontWeight: 600 }}>{c.name}</td>
+                        <td className="small mono muted">{c.path}</td>
+                        <td className="small muted">{c.last_used_at ? new Date(c.last_used_at).toLocaleString() : '-'}</td>
+                        <td className="small">{c.last_env || '-'}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {!c.exists && <span className="small" style={{ color: 'var(--red)', marginRight: 8 }}>folder missing</span>}
+                          <button className="btn btn-sm" onClick={() => loadCollection(c.path)} disabled={loading || running || !c.exists}>Load</button>{' '}
+                          <button className="btn btn-sm btn-primary" onClick={() => runRecentCollection(c)} disabled={loading || running || !c.exists}>Re-run</button>{' '}
+                          <button className="btn btn-sm" onClick={() => removeRecentCollection(c.path)} disabled={running}>Remove</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

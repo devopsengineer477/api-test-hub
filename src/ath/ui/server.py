@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime, timezone
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -1131,6 +1132,66 @@ def bruno_report_export(path: str, format: str = "html"):
     )
 
 
+# ---------- recently loaded Bruno collections (re-run list) ----------
+RECENT_BRUNO_MAX = 30
+
+
+def _recent_file() -> Path:
+    return _project_root() / "config" / "bruno_recent.json"
+
+
+def _read_recent() -> List[Dict[str, Any]]:
+    f = _recent_file()
+    if not f.exists():
+        return []
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    return [d for d in data if isinstance(d, dict) and d.get("path")] if isinstance(data, list) else []
+
+
+def _record_recent(path: Path, name: Optional[str] = None, env: Optional[str] = None) -> None:
+    """Remember a collection (most recent first). Never raises: this is a convenience list."""
+    try:
+        key = str(path)
+        items = _read_recent()
+        prev = next((d for d in items if d.get("path") == key), {})
+        entry = {
+            "path": key,
+            "name": name or prev.get("name") or path.stem,
+            "last_used_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "last_env": env or prev.get("last_env"),
+        }
+        items = [entry] + [d for d in items if d.get("path") != key]
+        f = _recent_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(items[:RECENT_BRUNO_MAX], indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+@app.get("/api/bruno/recent")
+def bruno_recent():
+    items = []
+    for d in _read_recent():
+        items.append({**d, "exists": Path(d["path"]).exists()})
+    return {"ok": True, "collections": items}
+
+
+class BrunoRecentRemove(BaseModel):
+    path: str
+
+
+@app.post("/api/bruno/recent/remove")
+def bruno_recent_remove(req: BrunoRecentRemove):
+    items = [d for d in _read_recent() if d.get("path") != req.path]
+    f = _recent_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(items, indent=2), encoding="utf-8")
+    return {"ok": True, "count": len(items)}
+
+
 @app.post("/api/bruno/load")
 def bruno_load(req: BrunoLoadRequest):
     p = _resolve_user_path(req.path)
@@ -1140,6 +1201,7 @@ def bruno_load(req: BrunoLoadRequest):
         collection = load_bruno_collection(p)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to load Bruno collection: {e}")
+    _record_recent(p, name=(collection.get("name") if isinstance(collection, dict) else None))
     return {"ok": True, "collection": _redact_collection_for_ui(collection)}
 
 
@@ -1160,6 +1222,8 @@ def bruno_run(req: BrunoRunRequest):
     p = _resolve_user_path(req.path)
     if not p.exists():
         raise HTTPException(status_code=404, detail=f"Path not found: {p}")
+    if not req.dry_run:
+        _record_recent(p, env=req.environment)
     runner = BrunoRunner(redactor=Redactor(), timeout_seconds=req.timeout_seconds)
 
     # Optional Auth Broker (only when mapping is requested)
