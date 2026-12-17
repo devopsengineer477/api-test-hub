@@ -8,6 +8,8 @@ Image definition: `src/ath/bruno/js/Dockerfile`
 
 ---
 
+> For how to write and run scripts, see [js-execution-guide.md](js-execution-guide.md).
+
 ## 1. Summary
 
 - JavaScript is **off by default**. The default mode is *script-lite*, a safe subset that does not run JavaScript.
@@ -246,9 +248,10 @@ What the sandbox does **not** do:
 | Linux, rootless Podman (sandbox used for development) | Verified end to end. | Verified. | Required workarounds specific to that machine: `unshare -rm`, a bind-mounted `/run`, `--user 0:0`, `--tmpfs /dev/pts`. These are not needed on a standard install. |
 | Linux, Docker | Not tested. | Not tested. | Expected to work. |
 | macOS, Podman machine or Docker Desktop | Not tested. | Not applicable. | |
-| Windows, Podman or Docker Desktop | Not tested. | Not applicable (Linux `unshare` only). | Must be verified before relying on it. |
+| Windows, Podman (user-reported) | Verified: status `available: true`, `backend: container`, `engine: podman`, all checks passed; demo gave 1/2 as expected (Health fails on the intentional test, Second passes). | Not applicable (Linux `unshare` only). | Full suite: 95 of 96 passed; the one failure was a Windows path-separator bug in a test helper, fixed by normalizing snapshot keys to `/`. Re-run to confirm 96/96. |
+| Windows, Docker Desktop | Not tested. | Not applicable. | |
 
-Test suite: 96 tests passed on Linux with the container backend active, including the container-specific tests.
+Test suite: 96 tests passed on Linux with the container backend active, including the container-specific tests. On Windows with Podman, `tests/test_bruno_js.py` gave 23 passed, 0 skipped.
 
 Known gaps:
 - Windows and macOS container paths are untested.

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 
 const api = {
   async get(path) {
@@ -650,6 +650,7 @@ function BrunoPage() {
   }, [])
   const [timeoutSeconds, setTimeoutSeconds] = useState(30)
   const [runResult, setRunResult] = useState(null)
+  const resultsRef = useRef(null)
   const [expanded, setExpanded] = useState({})
   const [expandedReq, setExpandedReq] = useState({})
   const [reqDetailTab, setReqDetailTab] = useState({}) // per request key
@@ -994,6 +995,168 @@ function BrunoPage() {
   const counts = runResult?.counts
   const resultMap = {}
   ;(runResult?.results || []).forEach((r, i) => { resultMap[r.rel_path || r.name || String(i)] = r })
+
+  const runResultsPanel = (
+            <div className="panel" ref={resultsRef}>
+              <div className="panel-header">
+                <div>
+                  <h2 className="panel-title">Run results</h2>
+                  <p className="panel-sub">{runResult ? (runResult.dry_run ? `Preview completed in ${Math.round(runResult.duration_ms || 0)} ms (no HTTP sent)` : `Completed in ${Math.round(runResult.duration_ms || 0)} ms`) : 'Run or preview the collection to see results.'}</p>
+                </div>
+                {counts && (
+                  <div className="flex">
+                    <Badge kind="gray">total {counts.total}</Badge>
+                    {runResult?.dry_run ? (
+                      <Badge kind="blue">preview {counts.dry_run || 0}</Badge>
+                    ) : (
+                      <>
+                        <Badge kind="green">pass {counts.passed}</Badge>
+                        <Badge kind="red">fail {counts.failed}</Badge>
+                      </>
+                    )}
+                    <Badge kind="amber">err {counts.error}</Badge>
+                  </div>
+                )}
+              </div>
+              <div className="panel-body">
+                {!runResult && <Empty>No run yet.</Empty>}
+                {runResult && !runResult.ok && <Alert type="error">{runResult.error || 'Run failed'}</Alert>}
+                {runResult && runResult.ok && (
+                  <>
+                    <div className="stat-row">
+                      {runResult?.dry_run ? (
+                        <div className="stat-pill"><strong>Previewed</strong> {counts?.dry_run || 0}</div>
+                      ) : (
+                        <>
+                          <div className="stat-pill"><strong>Passed</strong> {counts?.passed || 0}</div>
+                          <div className="stat-pill"><strong>Failed</strong> {counts?.failed || 0}</div>
+                        </>
+                      )}
+                      <div className="stat-pill"><strong>Errors</strong> {counts?.error || 0}</div>
+                      <div className="stat-pill"><strong>Skipped</strong> {counts?.skipped || 0}</div>
+                      <div className="stat-pill"><strong>Duration</strong> {Math.round(runResult.duration_ms || 0)} ms</div>
+                    </div>
+                    {runResult?.dry_run && <Alert type="info">Dry-run preview: requests were resolved (vars/auth/mapping/scripts-lite/body) but <strong>not sent</strong>. Post-response assertions/scripts are not evaluated.</Alert>}
+                    <div className="small muted mb-16" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      {runResult.report_path ? <span>Saved report: <code>{runResult.report_path}</code></span> : <span>{runResult.dry_run ? 'Dry-run preview (not saved to history).' : 'Report not saved.'}</span>}
+                      <button className="btn btn-sm" onClick={downloadRunJson}>Download JSON</button>
+                      {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=junit`} target="_blank" rel="noreferrer">Export JUnit</a>}
+                      {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=html`} target="_blank" rel="noreferrer">Export HTML</a>}
+                      {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=md`} target="_blank" rel="noreferrer">Export MD</a>}
+                    </div>
+                    <div className="table-wrap">
+                      <table>
+                        <thead><tr><th>Name</th><th>Method</th><th>Status</th><th>HTTP</th><th>Duration</th><th>Notes</th></tr></thead>
+                        <tbody>
+                          {(runResult.results || []).map((r, i) => {
+                            const key = r.rel_path || r.name || String(i)
+                            const isOpen = !!expanded[key]
+                            return (
+                              <React.Fragment key={i}>
+                                <tr onClick={() => setExpanded(p => ({ ...p, [key]: !p[key] }))} style={{ cursor: 'pointer' }}>
+                                  <td><strong>{r.name}</strong><div className="small muted">{r.rel_path || ''}</div></td>
+                                  <td><Badge kind="blue">{r.method || '-'}</Badge></td>
+                                  <td><StatusBadge status={r.status} /></td>
+                                  <td>{r.http_status ?? '-'}</td>
+                                  <td>{r.duration_ms != null ? `${Math.round(r.duration_ms)} ms` : '-'}</td>
+                                  <td className="small">{r.error ? <span style={{color:'var(--red)'}}>{short(r.error, 120)}</span> : (r.notes && r.notes.length ? short(r.notes.join(' '), 100) : '-')}</td>
+                                </tr>
+                                {isOpen && (() => {
+                                  const activeTab = resDetailTab[key] || 'response'
+                                  const setTab = (t) => setResDetailTab(p => ({ ...p, [key]: t }))
+                                  const resp = r.response || {}
+                                  const reqSent = r.request || {}
+                                  const hasAssertions = (r.assertions || []).length > 0
+                                  const hasVars = r.extracted_vars && Object.keys(r.extracted_vars).length > 0
+                                  return (
+                                  <tr>
+                                    <td colSpan="8" style={{ background: '#fafbfc' }}>
+                                      <div style={{ padding: '10px 6px' }}>
+                                        {r.error && <Alert type="error">{r.error}</Alert>}
+                                        <div className="small mb-8" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                                          <span><strong>Auth source:</strong> {r.auth_source || 'bruno'}{r.auth_profile ? ` (profile: ${r.auth_profile})` : ''}</span>
+                                          {r.http_status != null && <span><strong>Status:</strong> {r.http_status}{resp.status_text ? ` ${resp.status_text}` : ''}</span>}
+                                          {r.duration_ms != null && <span><strong>Time:</strong> {Math.round(r.duration_ms)} ms</span>}
+                                          {resp.size_bytes != null && <span><strong>Size:</strong> {resp.size_bytes} bytes</span>}
+                                          {resp.content_type && <span><strong>Content-Type:</strong> {resp.content_type}</span>}
+                                        </div>
+                                        {(r.notes || []).length > 0 && <div className="small muted mb-8"><strong>Notes:</strong> {r.notes.join(' ')}</div>}
+
+                                        <div className="tabs" style={{ marginBottom: 10, paddingLeft: 0, paddingRight: 0, background: 'transparent' }}>
+                                          {[
+                                            { id: 'response', label: 'Response Body' },
+                                            { id: 'resHeaders', label: 'Response Headers' },
+                                            { id: 'request', label: 'Request Sent' },
+                                            { id: 'tests', label: `Assertions & Vars${(hasAssertions || hasVars) ? ' •' : ''}` },
+                                          ].map(t => (
+                                            <button key={t.id} type="button" className={`tab ${activeTab === t.id ? 'active' : ''}`} onClick={(e) => { e.stopPropagation(); setTab(t.id) }}>{t.label}</button>
+                                          ))}
+                                        </div>
+
+                                        {activeTab === 'response' && (
+                                          <div>
+                                            {resp.body !== undefined && resp.body !== null ? (
+                                              typeof resp.body === 'string' ? <pre style={{ margin: 0, maxHeight: 320, overflow: 'auto', fontSize: 12 }}>{resp.body}</pre> : <JsonBlock value={resp.body} maxHeight={320} />
+                                            ) : <div className="small muted">{r.status === 'dry_run' ? 'No response (dry run — request was not sent).' : '(no response body)'}</div>}
+                                          </div>
+                                        )}
+
+                                        {activeTab === 'resHeaders' && (
+                                          <div>
+                                            {resp.headers && Object.keys(resp.headers).length > 0 ? <JsonBlock value={resp.headers} maxHeight={280} /> : <div className="small muted">(no response headers)</div>}
+                                          </div>
+                                        )}
+
+                                        {activeTab === 'request' && (
+                                          <div>
+                                            <div className="small muted mb-8">Redacted request as sent (resolved vars/auth/mapping).</div>
+                                            <JsonBlock value={reqSent} maxHeight={320} />
+                                          </div>
+                                        )}
+
+                                        {activeTab === 'tests' && (
+                                          <div>
+                                            <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Assertions</div>
+                                            {hasAssertions ? (
+                                              <div className="table-wrap mb-16">
+                                                <table>
+                                                  <thead><tr><th>Expression</th><th>Operator</th><th>Actual</th><th>Result</th></tr></thead>
+                                                  <tbody>
+                                                    {(r.assertions || []).map((a, j) => (
+                                                      <tr key={j}>
+                                                        <td className="mono small">{a.expression}</td>
+                                                        <td className="small">{a.operator}</td>
+                                                        <td className="small mono">{typeof a.actual === 'object' ? JSON.stringify(a.actual) : String(a.actual ?? '')}</td>
+                                                        <td>{a.passed ? <Badge kind="green">pass</Badge> : <Badge kind="red">fail</Badge>} {!a.passed && <span className="small" style={{color:'var(--red)'}}> {a.message}</span>}</td>
+                                                      </tr>
+                                                    ))}
+                                                  </tbody>
+                                                </table>
+                                              </div>
+                                            ) : <div className="small muted mb-16">No assertions evaluated.</div>}
+
+                                            <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Extracted vars (post-response / script-lite)</div>
+                                            {hasVars ? <JsonBlock value={r.extracted_vars} maxHeight={160} /> : <div className="small muted mb-8">No vars extracted.</div>}
+
+                                            {(r.notes || []).length > 0 && <div className="small muted mt-8"><strong>Notes:</strong> {r.notes.join(' ')}</div>}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                  )
+                                })()}
+                              </React.Fragment>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+  )
 
   return (
     <div>
@@ -1622,168 +1785,11 @@ function BrunoPage() {
             </div>
           </div>
 
-          <div className="panel">
-            <div className="panel-header">
-              <div>
-                <h2 className="panel-title">Run results</h2>
-                <p className="panel-sub">{runResult ? (runResult.dry_run ? `Preview completed in ${Math.round(runResult.duration_ms || 0)} ms (no HTTP sent)` : `Completed in ${Math.round(runResult.duration_ms || 0)} ms`) : 'Run or preview the collection to see results.'}</p>
-              </div>
-              {counts && (
-                <div className="flex">
-                  <Badge kind="gray">total {counts.total}</Badge>
-                  {runResult?.dry_run ? (
-                    <Badge kind="blue">preview {counts.dry_run || 0}</Badge>
-                  ) : (
-                    <>
-                      <Badge kind="green">pass {counts.passed}</Badge>
-                      <Badge kind="red">fail {counts.failed}</Badge>
-                    </>
-                  )}
-                  <Badge kind="amber">err {counts.error}</Badge>
-                </div>
-              )}
-            </div>
-            <div className="panel-body">
-              {!runResult && <Empty>No run yet.</Empty>}
-              {runResult && !runResult.ok && <Alert type="error">{runResult.error || 'Run failed'}</Alert>}
-              {runResult && runResult.ok && (
-                <>
-                  <div className="stat-row">
-                    {runResult?.dry_run ? (
-                      <div className="stat-pill"><strong>Previewed</strong> {counts?.dry_run || 0}</div>
-                    ) : (
-                      <>
-                        <div className="stat-pill"><strong>Passed</strong> {counts?.passed || 0}</div>
-                        <div className="stat-pill"><strong>Failed</strong> {counts?.failed || 0}</div>
-                      </>
-                    )}
-                    <div className="stat-pill"><strong>Errors</strong> {counts?.error || 0}</div>
-                    <div className="stat-pill"><strong>Skipped</strong> {counts?.skipped || 0}</div>
-                    <div className="stat-pill"><strong>Duration</strong> {Math.round(runResult.duration_ms || 0)} ms</div>
-                  </div>
-                  {runResult?.dry_run && <Alert type="info">Dry-run preview: requests were resolved (vars/auth/mapping/scripts-lite/body) but <strong>not sent</strong>. Post-response assertions/scripts are not evaluated.</Alert>}
-                  <div className="small muted mb-16" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                    {runResult.report_path ? <span>Saved report: <code>{runResult.report_path}</code></span> : <span>{runResult.dry_run ? 'Dry-run preview (not saved to history).' : 'Report not saved.'}</span>}
-                    <button className="btn btn-sm" onClick={downloadRunJson}>Download JSON</button>
-                    {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=junit`} target="_blank" rel="noreferrer">Export JUnit</a>}
-                    {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=html`} target="_blank" rel="noreferrer">Export HTML</a>}
-                    {runResult.report_path && <a className="btn btn-sm" href={`/api/bruno/report/export?path=${encodeURIComponent(runResult.report_path)}&format=md`} target="_blank" rel="noreferrer">Export MD</a>}
-                  </div>
-                  <div className="table-wrap">
-                    <table>
-                      <thead><tr><th>Name</th><th>Method</th><th>Status</th><th>HTTP</th><th>Duration</th><th>Notes</th></tr></thead>
-                      <tbody>
-                        {(runResult.results || []).map((r, i) => {
-                          const key = r.rel_path || r.name || String(i)
-                          const isOpen = !!expanded[key]
-                          return (
-                            <React.Fragment key={i}>
-                              <tr onClick={() => setExpanded(p => ({ ...p, [key]: !p[key] }))} style={{ cursor: 'pointer' }}>
-                                <td><strong>{r.name}</strong><div className="small muted">{r.rel_path || ''}</div></td>
-                                <td><Badge kind="blue">{r.method || '-'}</Badge></td>
-                                <td><StatusBadge status={r.status} /></td>
-                                <td>{r.http_status ?? '-'}</td>
-                                <td>{r.duration_ms != null ? `${Math.round(r.duration_ms)} ms` : '-'}</td>
-                                <td className="small">{r.error ? <span style={{color:'var(--red)'}}>{short(r.error, 120)}</span> : (r.notes && r.notes.length ? short(r.notes.join(' '), 100) : '-')}</td>
-                              </tr>
-                              {isOpen && (() => {
-                                const activeTab = resDetailTab[key] || 'response'
-                                const setTab = (t) => setResDetailTab(p => ({ ...p, [key]: t }))
-                                const resp = r.response || {}
-                                const reqSent = r.request || {}
-                                const hasAssertions = (r.assertions || []).length > 0
-                                const hasVars = r.extracted_vars && Object.keys(r.extracted_vars).length > 0
-                                return (
-                                <tr>
-                                  <td colSpan="8" style={{ background: '#fafbfc' }}>
-                                    <div style={{ padding: '10px 6px' }}>
-                                      {r.error && <Alert type="error">{r.error}</Alert>}
-                                      <div className="small mb-8" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                                        <span><strong>Auth source:</strong> {r.auth_source || 'bruno'}{r.auth_profile ? ` (profile: ${r.auth_profile})` : ''}</span>
-                                        {r.http_status != null && <span><strong>Status:</strong> {r.http_status}{resp.status_text ? ` ${resp.status_text}` : ''}</span>}
-                                        {r.duration_ms != null && <span><strong>Time:</strong> {Math.round(r.duration_ms)} ms</span>}
-                                        {resp.size_bytes != null && <span><strong>Size:</strong> {resp.size_bytes} bytes</span>}
-                                        {resp.content_type && <span><strong>Content-Type:</strong> {resp.content_type}</span>}
-                                      </div>
-                                      {(r.notes || []).length > 0 && <div className="small muted mb-8"><strong>Notes:</strong> {r.notes.join(' ')}</div>}
-
-                                      <div className="tabs" style={{ marginBottom: 10, paddingLeft: 0, paddingRight: 0, background: 'transparent' }}>
-                                        {[
-                                          { id: 'response', label: 'Response Body' },
-                                          { id: 'resHeaders', label: 'Response Headers' },
-                                          { id: 'request', label: 'Request Sent' },
-                                          { id: 'tests', label: `Assertions & Vars${(hasAssertions || hasVars) ? ' •' : ''}` },
-                                        ].map(t => (
-                                          <button key={t.id} type="button" className={`tab ${activeTab === t.id ? 'active' : ''}`} onClick={(e) => { e.stopPropagation(); setTab(t.id) }}>{t.label}</button>
-                                        ))}
-                                      </div>
-
-                                      {activeTab === 'response' && (
-                                        <div>
-                                          {resp.body !== undefined && resp.body !== null ? (
-                                            typeof resp.body === 'string' ? <pre style={{ margin: 0, maxHeight: 320, overflow: 'auto', fontSize: 12 }}>{resp.body}</pre> : <JsonBlock value={resp.body} maxHeight={320} />
-                                          ) : <div className="small muted">{r.status === 'dry_run' ? 'No response (dry run — request was not sent).' : '(no response body)'}</div>}
-                                        </div>
-                                      )}
-
-                                      {activeTab === 'resHeaders' && (
-                                        <div>
-                                          {resp.headers && Object.keys(resp.headers).length > 0 ? <JsonBlock value={resp.headers} maxHeight={280} /> : <div className="small muted">(no response headers)</div>}
-                                        </div>
-                                      )}
-
-                                      {activeTab === 'request' && (
-                                        <div>
-                                          <div className="small muted mb-8">Redacted request as sent (resolved vars/auth/mapping).</div>
-                                          <JsonBlock value={reqSent} maxHeight={320} />
-                                        </div>
-                                      )}
-
-                                      {activeTab === 'tests' && (
-                                        <div>
-                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Assertions</div>
-                                          {hasAssertions ? (
-                                            <div className="table-wrap mb-16">
-                                              <table>
-                                                <thead><tr><th>Expression</th><th>Operator</th><th>Actual</th><th>Result</th></tr></thead>
-                                                <tbody>
-                                                  {(r.assertions || []).map((a, j) => (
-                                                    <tr key={j}>
-                                                      <td className="mono small">{a.expression}</td>
-                                                      <td className="small">{a.operator}</td>
-                                                      <td className="small mono">{typeof a.actual === 'object' ? JSON.stringify(a.actual) : String(a.actual ?? '')}</td>
-                                                      <td>{a.passed ? <Badge kind="green">pass</Badge> : <Badge kind="red">fail</Badge>} {!a.passed && <span className="small" style={{color:'var(--red)'}}> {a.message}</span>}</td>
-                                                    </tr>
-                                                  ))}
-                                                </tbody>
-                                              </table>
-                                            </div>
-                                          ) : <div className="small muted mb-16">No assertions evaluated.</div>}
-
-                                          <div className="small" style={{ fontWeight: 700, marginBottom: 6 }}>Extracted vars (post-response / script-lite)</div>
-                                          {hasVars ? <JsonBlock value={r.extracted_vars} maxHeight={160} /> : <div className="small muted mb-8">No vars extracted.</div>}
-
-                                          {(r.notes || []).length > 0 && <div className="small muted mt-8"><strong>Notes:</strong> {r.notes.join(' ')}</div>}
-                                        </div>
-                                      )}
-                                    </div>
-                                  </td>
-                                </tr>
-                                )
-                              })()}
-                            </React.Fragment>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
+          {runResultsPanel}
         </div>
       )}
 
+      {!collection && runResultsPanel}
       <div className="panel">
         <div className="panel-header">
           <div>
@@ -1807,12 +1813,13 @@ function BrunoPage() {
                         setRunResult({ ...(r.report || {}), report_path: r.path || rep.path })
                         setExpanded({})
                         setMsg(`Loaded run report: ${rep.path}`)
+                        setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
                       } catch (e) { setErr(e.message) }
                     }}>
                       <td className="small muted">{rep.started_at ? new Date(rep.started_at).toLocaleString() : '-'}</td>
                       <td className="small" style={{ fontWeight: 600 }}>{rep.name || '-'}</td>
                       <td className="small">{rep.environment || 'default'}</td>
-                      <td><StatusBadge status={rep.ok ? 'passed' : 'failed'} /></td>
+                      <td><StatusBadge status={(rep.ok && !(rep.counts?.failed) && !(rep.counts?.error)) ? 'passed' : 'failed'} /></td>
                       <td className="small muted">{rep.counts ? `${rep.counts.passed||0}/${rep.counts.total||0} passed` : '-'}</td>
                       <td className="small mono muted">{rep.path}</td>
                     </tr>
