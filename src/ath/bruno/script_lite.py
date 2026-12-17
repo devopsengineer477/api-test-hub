@@ -231,6 +231,11 @@ def _normalize_expr(expr: str) -> str:
     return e
 
 
+def _js_falsy(v: Any) -> bool:
+    """JavaScript truthiness for the values script-lite can produce."""
+    return v is None or v is False or v == "" or (isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0)
+
+
 def _resolve_lite_expr(expr: str, *, variables: Dict[str, Any], resp=None, resp_json: Any = None) -> Any:
     """Resolve a normalized expression/literal for script-lite."""
     e = expr.strip().rstrip(";").strip()
@@ -253,6 +258,23 @@ def _resolve_lite_expr(expr: str, *, variables: Dict[str, Any], resp=None, resp_
     is_lit, lit = _parse_js_literal(e)
     if is_lit:
         return lit
+
+    # default operators: `a || "x"` (falls back on any falsy value) and `a ?? "x"` (only on null/undefined).
+    # Unsupported before: `res.body.x || ""` was read as a path and silently resolved to null.
+    for op in ("??", "||"):
+        parts = _split_top_level(e, op)
+        if len(parts) > 1:
+            for i, part in enumerate(parts):
+                v = _resolve_lite_expr(part.strip(), variables=variables, resp=resp, resp_json=resp_json)
+                if isinstance(v, _Unresolved):
+                    return v
+                if i == len(parts) - 1:
+                    return v
+                if op == "??" and v is not None:
+                    return v
+                if op == "||" and not _js_falsy(v):
+                    return v
+            break
 
     # simple string concat: "Bearer " + bru.getVar("token") / {{token}}
     if "+" in e:
@@ -344,10 +366,10 @@ def _split_top_level(s: str, sep: str) -> List[str]:
         if ch in ")]}":
             depth = max(0, depth - 1)
             cur.append(ch); i += 1; continue
-        if ch == sep and depth == 0:
+        if depth == 0 and s.startswith(sep, i):
             parts.append("".join(cur))
             cur = []
-            i += 1
+            i += len(sep)
             continue
         cur.append(ch)
         i += 1
